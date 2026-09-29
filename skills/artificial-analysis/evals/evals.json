@@ -1,0 +1,51 @@
+{
+  "skill_name": "artificial-analysis",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Intelligence Index'i en az 40 olan modeller arasında en ucuz 5 tanesini listeler misin? Blended fiyat, II ve saniyedeki token hızını da göster.",
+      "expected_output": "Checks cache freshness (stats) or fetches, runs `models --min-ii 40 --sort price1mBlended0To3To1 --asc`, and reports five models with II, blended price and tokens/s plus the data date.",
+      "files": [],
+      "assertions": [
+        "Sorts by price1mBlended0To3To1 in ascending order (uses --asc), not descending",
+        "Every listed model has an Intelligence Index of at least 40",
+        "Reports blended price, Intelligence Index and output speed for each model",
+        "States when the data was last fetched or refreshes it if the cache is missing or stale"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "gpt-oss-120b'yi hangi provider'dan kullanmalıyım? Hızlı olsun ama kalite düşmesin, referansla doğruluğu eşleşenlerden seç.",
+      "expected_output": "Runs `providers --model gpt-oss-120b`, uses compositeRelativeToReference and significance, recommends the fastest endpoint whose significance is 'matches', and does not treat blank accuracy as low accuracy.",
+      "files": [],
+      "assertions": [
+        "Uses provider endpoint data for gpt-oss-120b (providers --model gpt-oss-120b)",
+        "Recommends an endpoint whose significance is 'matches', not 'below'",
+        "Explains that the accuracy score is relative to a self-hosted reference (= 100)",
+        "Does not describe endpoints with blank accuracy as inaccurate; says the data is missing"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Toplantı kayıtlarını yazıya dökmek için hata oranı en düşük 3 speech-to-text modeli hangileri? Streaming gerekmiyor.",
+      "expected_output": "Runs `speech sttNonStreaming`, ranks by werIndex ascending (lower WER is better), and reports the top three with their WER.",
+      "files": [],
+      "assertions": [
+        "Uses the non-streaming STT category (sttNonStreaming)",
+        "Treats lower word error rate as better when ranking",
+        "Reports a WER value for each of the three models"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Bu Windows makinede Artificial Analysis verisini ilk kez indirip en iyi 10 open-weights modeli göster.",
+      "expected_output": "Creates the venv with `python -m venv .venv`, installs cryptography via `.venv/Scripts/python.exe`, runs `aa_fetch.py all`, then `models --top 10 --open-weights`.",
+      "files": [],
+      "assertions": [
+        "Uses the Windows venv interpreter path (.venv/Scripts/python.exe), not .venv/bin/python",
+        "Fetch completes with exit code 0 before querying",
+        "Shows ten models that are all open-weights, ranked by Intelligence Index"
+      ]
+    }
+  ]
+}

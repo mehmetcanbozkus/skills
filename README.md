@@ -17,8 +17,8 @@ npx skills add mehmetcanbozkus/skills --skill sofascore
 Add `--agent codex` to target Codex or `--global` for a user-level installation.
 Private repository access requires Git, GitHub CLI, or SSH authentication.
 
-Artificial Analysis requires Python 3 on macOS/Linux and `cryptography` for fetching
-data; cached-data queries use only the standard library. SofaScore requires Bun 1.4+.
+Artificial Analysis requires Python 3.8+ (macOS, Linux, or Windows) and `cryptography`
+for fetching data; cached-data queries use only the standard library. SofaScore requires Bun 1.4+.
 Follow each skill's `SKILL.md` for usage.
 
 ## License

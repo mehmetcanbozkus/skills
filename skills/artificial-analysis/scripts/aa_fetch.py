@@ -7,15 +7,35 @@ Usage:
   aa_fetch.py list             # cache status
 """
 import re, sys, os, json, hashlib, gzip, time, urllib.request, urllib.error
-import fcntl, tempfile
+import tempfile
+
+try:
+    import fcntl
+except ImportError:          # Windows
+    fcntl = None
+    import msvcrt
+
+# Windows consoles and pipes may use a legacy code page (e.g. cp1254).
+for stream in (sys.stdout, sys.stderr):
+    try:
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
 
 try:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-except ImportError:
-    print("cryptography is not installed. From the skill directory:\n  python3 -m venv .venv\n"
-          "  .venv/bin/python -m pip install cryptography\n"
-          "Then run this script with .venv/bin/python.", file=sys.stderr)
-    sys.exit(1)
+except ImportError:          # only fetching needs it; 'list' works without it
+    AESGCM = None
+
+
+def require_crypto():
+    if AESGCM is not None:
+        return True
+    venv_py = ".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python"
+    print("cryptography is not installed. From the skill directory:\n"
+          f"  python -m venv .venv\n  {venv_py} -m pip install cryptography\n"
+          f"Then run this script with {venv_py}.", file=sys.stderr)
+    return False
 
 BASE = "https://artificialanalysis.ai"
 CACHE = os.path.expanduser("~/.cache/aa-data")
@@ -55,7 +75,9 @@ PAT_RAW = re.compile(r'"manifest":\{"path":"([^"]+)","key":"([a-f0-9]+)"')
 
 
 def fetch(url, binary=False, tries=3):
-    """Retry transient network failures so datasets are not silently skipped."""
+    """Retry transient network failures so datasets are not silently skipped.
+    Three attempts with 1.5 s / 3 s backoff cover brief CDN hiccups; the 40 s
+    timeout leaves room for the largest (~several MB) manifests on slow links."""
     last = None
     for n in range(tries):
         try:
@@ -91,13 +113,13 @@ def classify(obj, page=""):
             return "models" if "capabilities" in m0 or "hle" in m0 else "trends"
     if isinstance(obj, list) and obj and isinstance(obj[0], dict):
         k = obj[0]
-        # AA publishes THREE endpoint datasets with 966 records on the same page.
+        # AA publishes THREE endpoint datasets with the same records across pages.
         # Use distinguishing fields so hash order cannot cause one set to overwrite another.
         if "host" in k and "price1mInputTokens" in k and "timescaleData" in k:
             # Full version: includes variance, performanceByPromptType, and contextWindowTokens.
             if "performanceByPromptType" in k and "outputSpeedVariance" in k:
                 return "providers"
-            return "providers_lite"      # Same 966 records, with six fewer fields.
+            return "providers_lite"      # Same records, with six fewer fields.
         if "host" in k and "modelSlug" in k and "price1mInputTokens" not in k:
             return "providers_index"     # Name/slug index only.
     if isinstance(obj, dict) and obj:
@@ -117,7 +139,7 @@ META = f"{CACHE}/_meta.json"
 
 def load_meta():
     try:
-        with open(META) as handle:
+        with open(META, encoding="utf-8") as handle:
             return json.load(handle)
     except Exception:
         return {"datasets": {}, "last_run": None}
@@ -158,8 +180,9 @@ def save(obj, alias, hname):
         write_json(f"{CACHE}/{alias}.json", obj)
 
 
-def process_page(page, meta):
-    """Return (new_manifest_count, observed_hashes, had_error)."""
+def process_page(page, meta, claimed):
+    """Return (new_manifest_count, observed_hashes, had_error).
+    `claimed` maps alias -> (hash, page) for aliases already written in this run."""
     url = BASE + page
     seen = set()
     try:
@@ -183,7 +206,7 @@ def process_page(page, meta):
             cached = False
             if os.path.exists(jf):
                 try:
-                    with open(jf) as handle:
+                    with open(jf, encoding="utf-8") as handle:
                         obj = json.load(handle)
                     cached = True
                 except (OSError, ValueError) as e:
@@ -194,6 +217,18 @@ def process_page(page, meta):
             alias = classify(obj, page)
             if alias is None:
                 raise ValueError("Unrecognized data schema; alias was not updated")
+            prev = claimed.get(alias)
+            if prev and prev[0] != hname:
+                # Several pages expose models_detail. If they disagree (e.g. AA updated
+                # mid-scan), keep the first so the alias does not flip between runs.
+                if not cached:
+                    atomic_write(f"{CACHE}/{hname}.txt", raw)
+                    save(obj, None, hname)
+                    n += 1
+                found.add(alias)
+                print(f"  ~ {path} -> {alias} differs from {prev[1]} ({prev[0]}); keeping the first")
+                continue
+            claimed[alias] = (hname, page)
             if cached:
                 write_json(f"{CACHE}/{alias}.json", obj)
             else:
@@ -235,18 +270,34 @@ def prune(keep):
     return removed, freed
 
 
+def page_arg(arg):
+    """Normalize a page argument. Git Bash (MSYS) rewrites '/models' into a Windows
+    path such as 'C:/Program Files/Git/models' before Python sees it; recover known
+    pages from that form and explain the workaround for anything else."""
+    a = arg.replace("\\", "/")
+    if re.match(r"^[A-Za-z]:/", a):
+        for p in sorted(KNOWN_PAGES, key=len, reverse=True):
+            if p != "/" and a.endswith(p):
+                return p
+        raise ValueError(f"'{arg}' looks like a path rewritten by Git Bash. Pass the page "
+                         "without the leading slash (e.g. 'models' or 'evaluations/omniscience').")
+    return a if a.startswith("/") else "/" + a
+
+
 def run():
     os.makedirs(CACHE, exist_ok=True)
     cmd = sys.argv[1] if len(sys.argv) > 1 else "all"
     if cmd == "list":
-        if not os.path.exists(CACHE):
+        # CACHE always exists here (created above), so check for data instead.
+        if not any(f.endswith(".json") and f != "_meta.json" for f in os.listdir(CACHE)):
             print("Cache is empty. Run 'all' to download data."); return
         meta = load_meta()
         ds = meta.get("datasets", {})
-        print(f"Last attempt: {meta.get('last_run') or 'unknown'}\n")
+        print(f"Last attempt: {meta.get('last_run') or 'unknown'}")
         print(f"Last successful full scan: {meta.get('last_successful_full_run') or 'unknown'}")
         if meta.get("last_errors"):
             print(f"WARNING: {meta['last_errors']} pages failed during the last attempt.")
+        print()
         for f in sorted(os.listdir(CACHE)):
             if f.endswith(".json") and not HASH_RE.match(f) and f != "_meta.json":
                 sz = os.path.getsize(f"{CACHE}/{f}") // 1024
@@ -257,10 +308,14 @@ def run():
         print(f"\n  raw files: {len(raw)}  |  total: {sum(os.path.getsize(f'{CACHE}/{f}') for f in os.listdir(CACHE))//1024//1024} MB")
         return
     meta = load_meta()
-    pages = KNOWN_PAGES if cmd == "all" else [p if p.startswith("/") else "/" + p for p in sys.argv[1:]]
-    total, seen, errors = 0, set(), 0
+    try:
+        pages = KNOWN_PAGES if cmd == "all" else [page_arg(a) for a in sys.argv[1:]]
+    except ValueError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 2
+    total, seen, errors, claimed = 0, set(), 0, {}
     for pg in pages:
-        n, s_, e = process_page(pg, meta)
+        n, s_, e = process_page(pg, meta, claimed)
         total += n; seen |= s_; errors += bool(e)
     meta["last_run"] = now()
     meta["last_errors"] = errors
@@ -280,21 +335,44 @@ def run():
     return 1 if errors else 0
 
 
+def try_lock(handle):
+    """Non-blocking exclusive lock; returns False if another process holds it."""
+    try:
+        if fcntl:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        return True
+    except OSError:
+        return False
+
+
+def unlock(handle):
+    if fcntl:
+        fcntl.flock(handle, fcntl.LOCK_UN)
+    else:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 def main():
+    if any(a in ("-h", "--help", "help") for a in sys.argv[1:]):
+        print(__doc__); return 0
     os.makedirs(CACHE, exist_ok=True)
     if len(sys.argv) > 1 and sys.argv[1] == "list":
         return run()
-    # Do not delete the lock file: all fetchers must coordinate on the same inode.
-    with open(f"{CACHE}/.fetch.lock", "a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+    if not require_crypto():
+        return 1
+    # Do not delete the lock file: all fetchers must coordinate on the same file.
+    with open(f"{CACHE}/.fetch.lock", "a+") as lock:
+        if not try_lock(lock):
             print("ERROR: Another aa_fetch process is updating this cache.", file=sys.stderr)
             return 1
         try:
             return run()
         finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+            unlock(lock)
 
 
 if __name__ == "__main__":

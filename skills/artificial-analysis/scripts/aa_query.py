@@ -12,7 +12,15 @@ Usage:
   --asc sorts ascending (required for lowest price or latency)
   aa_query.py agents | media <category> | speech <category>
 """
-import os, sys, json
+import os, re, sys, json
+
+# Windows consoles and pipes may use a legacy code page (e.g. cp1254) that cannot
+# print the τ/–/— characters used in table headers.
+for stream in (sys.stdout, sys.stderr):
+    try:
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
 
 CACHE = os.path.expanduser("~/.cache/aa-data")
 
@@ -22,21 +30,28 @@ def load(name, required=True):
         if required:
             print(f"{name}.json is missing. First run: aa_fetch.py all"); sys.exit(1)
         return None
-    with open(p) as handle:
-        return json.load(handle)
+    try:
+        with open(p, encoding="utf-8") as handle:
+            return json.load(handle)
+    except ValueError as e:
+        # aa_fetch.py rebuilds aliases from the raw cache, so a refetch repairs this.
+        print(f"{name}.json is unreadable ({str(e)[:60]}). Repair with: aa_fetch.py all")
+        sys.exit(1)
 
 def fnum(v, d=1, scale=1.0):
     if v is None: return "-"
     return f"{v*scale:.{d}f}"
 
 def pct_scales(models, cols):
-    """Infer a scale per column: values <=1.5 are treated as fractions (x100);
-    otherwise, values are treated as percentages (x1). Inferring the scale
-    for individual values would produce inconsistent results within a column."""
+    """Infer a scale per column: values within [0, 1.5] are treated as fractions (x100);
+    otherwise (percentages, Elo, or signed indices such as omniscience) they are shown
+    as-is. Inferring the scale for individual values would produce inconsistent
+    results within a column."""
     out = {}
     for c in cols:
-        vals = [v for v in (m.get(c) for m in models) if isinstance(v, (int, float))]
-        out[c] = 100.0 if vals and max(vals) <= 1.5 else 1.0
+        vals = [v for v in (get(m, c) for m in models)
+                if isinstance(v, (int, float)) and not isinstance(v, bool)]
+        out[c] = 100.0 if vals and min(vals) >= 0 and max(vals) <= 1.5 else 1.0
     return out
 
 def merged_models():
@@ -82,8 +97,12 @@ def cmd_stats():
                  "trends", "image_timeseries", "video_timeseries", "tts_timeseries"]:
         p = f"{CACHE}/{name}.json"
         if os.path.exists(p):
-            with open(p) as handle:
-                obj = json.load(handle)
+            try:
+                with open(p, encoding="utf-8") as handle:
+                    obj = json.load(handle)
+            except ValueError:
+                print(f"{name}: UNREADABLE; repair with aa_fetch.py all")
+                continue
             if isinstance(obj, dict):
                 # Time series are keyed by model UUID; summarize instead of dumping the data.
                 if name.endswith("_timeseries"):
@@ -163,6 +182,7 @@ def cmd_models(argv):
     rows = (present + missing)[:top]
     extra = None if sort in SHOWN_COLS else sort.split(".")[-1][:9]
     sc = pct_scales(models, ["hle", "gpqa", "scicode", "terminalBench40", "tauBanking"])
+    extra_scale = pct_scales(models, [sort])[sort] if extra and sort in BENCH_COLS else 1.0
     ts = lambda m: (m.get("timescaleData") or {})
     head = (f"{'#':>2} {'Model':44} {'II':>4} {'HLE':>5} {'GPQA':>5} {'SciC':>5} {'TB4':>5} "
             f"{'τ2b':>5} {'$in':>5} {'$out':>5} {'t/s':>5} {'OW':>2}")
@@ -180,23 +200,49 @@ def cmd_models(argv):
               f"{fnum(ts(m).get('medianOutputSpeed'),0):>5} {'Y' if m.get('isOpenWeights') else '':>2}")
         if extra:
             v = numeric(m, sort)
-            line += f" {(f'{v:.3f}' if v is not None else '-'):>10}"
+            # Fractional benchmarks match the other score columns (shown as %).
+            line += f" {(fnum(v, 1, extra_scale) if extra_scale != 1.0 else fnum(v, 3)):>10}"
         print(line)
+
+def tokens(text):
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+def matches(m, term, strict):
+    """Match a search term against a model's slug and name.
+    strict: the words appear as consecutive tokens ('gpt 5' -> gpt-5-*, not GPT-3.5).
+    loose:  every word starts some token, or the term is a substring ('opus5')."""
+    words = tokens(term)
+    if not words:
+        return False
+    for text in (m["slug"], m["name"]):
+        hay = tokens(text)
+        for i in range(len(hay) - len(words) + 1):
+            if hay[i:i + len(words) - 1] == words[:-1] and hay[i + len(words) - 1].startswith(words[-1]):
+                return True
+    if strict:
+        return False
+    hay = tokens(f"{m['slug']} {m['name']}")
+    if all(any(t.startswith(w) for t in hay) for w in words):
+        return True
+    return "".join(words) in "".join(tokens(f"{m['slug']}{m['name']}"))
+
+def find(models, term):
+    """Prefer strict matches; fall back to loose ones only when nothing matches strictly."""
+    return [m for m in models if matches(m, term, True)] or [m for m in models if matches(m, term, False)]
 
 def cmd_model(term):
     if not term:
         print("Usage: aa_query.py model <slug-fragment>   (example: model fable-5-1)")
         sys.exit(2)
     models = merged_models()
-    hits = [m for m in models if term.lower() in m["slug"].lower() or term.lower() in m["name"].lower()]
+    hits = find(models, term)
     if not hits:
         print("Not found:", term); return
     for m in hits[:3]:
         print(f"== {m['name']}  (slug: {m['slug']}) ==")
         for k in sorted(m.keys()):
             v = m[k]
-            s = json.dumps(v) if not isinstance(v, (int, float, str, bool)) or isinstance(v, dict) else str(v)
-            if isinstance(v, dict): s = json.dumps(v)
+            s = str(v) if isinstance(v, (int, float, str, bool)) else json.dumps(v, ensure_ascii=False)
             print(f"  {k:42} = {s}")
         print()
 
@@ -216,13 +262,18 @@ def cmd_fp(argv):
         i += 1
     models = [m for m in merged_models() if not m.get("deprecated")]
     lo, hi = ranges[tier]
-    rows = []
+    rows, unpriced = [], []
     for m in models:
         ii = m.get("intelligenceIndex"); b = m.get("price1mBlended0To3To1")
-        if ii and b and b > 0 and lo <= ii < hi:
-            cost = numeric(m, "intelligenceIndexCostPerTask.cost.total")
-            sp = (m.get("timescaleData") or {}).get("medianOutputSpeed")
-            rows.append((m["name"], ii, b, ii/b, cost, sp, m.get("isOpenWeights")))
+        if not ii or not lo <= ii < hi:
+            continue
+        if not b or b <= 0:
+            # II/$ is undefined without a positive price (0 usually means no API price).
+            unpriced.append((ii, m["name"]))
+            continue
+        cost = numeric(m, "intelligenceIndexCostPerTask.cost.total")
+        sp = (m.get("timescaleData") or {}).get("medianOutputSpeed")
+        rows.append((m["name"], ii, b, ii/b, cost, sp, m.get("isOpenWeights")))
     rows.sort(key=lambda r: -r[3])
     print(f"== Price/performance ({tier}: II {lo}-{hi}) — ranked by II/$ ==")
     print(f"{'Model':46} {'II':>4} {'$':>6} {'II/$':>6} {'$/task':>9} {'t/s':>5} {'OW':>2}")
@@ -230,10 +281,15 @@ def cmd_fp(argv):
     for name, ii, b, val, cost, sp, ow in rows[:top]:
         print(f"{name[:46]:46} {fnum(ii):>4} {fnum(b,2):>6} {fnum(val):>6} "
               f"{fnum(cost,4):>9} {fnum(sp,0) if sp else '-':>5} {'Y' if ow else '':>2}")
+    if unpriced:
+        unpriced.sort(reverse=True)
+        best = ", ".join(f"{n} (II {fnum(ii)})" for ii, n in unpriced[:3])
+        print(f"\n{len(unpriced)} models without a positive blended price were excluded "
+              f"(highest II: {best}).")
 
 def accuracy_map():
     """Endpoint accuracy is stored in master.json -> hostModels rather than providers.json.
-    The observed dataset covers the gpt-oss-120b reference model on 16 hosts.
+    It covers only a few reference-model endpoints (see references/datasets.md).
     Both files use the same endpoint slug, e.g. 'cerebras_gpt-oss-120b'."""
     master = load("master", required=False)
     if not master: return {}
@@ -270,8 +326,12 @@ def cmd_providers(argv):
               f"{(ea.get('significance') or '-')[:10]:>10}")
     print(f"\n{len(rows)} endpoints (shown: {min(top, len(rows))}).")
     if not shown_acc:
-        print("acc: AA measures endpoint accuracy only for the gpt-oss-120b reference model "
-              "(16 hosts). View these endpoints with: aa_query.py providers --model gpt-oss-120b")
+        measured = sorted({p.get("modelSlug") for p in prov if p.get("slug") in acc and p.get("modelSlug")})
+        if measured:
+            print(f"acc: AA publishes endpoint accuracy for {len(acc)} endpoints of: "
+                  f"{', '.join(measured)}. View them with: aa_query.py providers --model {measured[0]}")
+        else:
+            print("acc: no endpoint accuracy data in the current cache.")
     else:
         print("acc = compositeRelativeToReference (reference: self-hosted SGLang = 100). "
               "'matches' = no statistically significant difference from the reference.")
@@ -280,12 +340,24 @@ def cmd_agents():
     master = load("master")
     rows = []
     for a in master["codingAgents"]:
-        idx = sum(e["mean"]["reward"] * e["weight"] for e in a["evals"] if e.get("mean"))
-        rows.append((idx, a["agentName"], a["display"]["model"]))
-    rows.sort(reverse=True)
-    print("== CODING AGENTS (weighted mean reward) ==")
-    for idx, agent, model in rows:
-        print(f"  {idx:.3f}  {agent:28} {model}")
+        # indexScore is AA's published index; recompute only if it is absent.
+        evals = a.get("evals") or []
+        scored = [e for e in evals if e.get("mean")]
+        idx = a.get("indexScore")
+        if idx is None and scored:
+            w = sum(e["weight"] for e in scored)
+            idx = sum(e["mean"]["reward"] * e["weight"] for e in scored) / w if w else None
+        cost = (a.get("mean") or {}).get("costUsd")
+        cov = f"{len(scored)}/{len(evals)}"
+        rows.append((idx, a["agentName"], a["display"]["model"], cost, cov, a.get("isUnavailable")))
+    rows.sort(key=lambda r: -(r[0] if r[0] is not None else -1))
+    print("== CODING AGENTS (AA index = weighted mean reward) ==")
+    print(f"  {'index':>5}  {'Agent':28} {'Model':40} {'$/task':>7} {'evals':>5}")
+    for idx, agent, model, cost, cov, unavailable in rows:
+        note = "  (unavailable)" if unavailable else ""
+        print(f"  {fnum(idx,3):>5}  {agent[:28]:28} {model[:40]:40} {fnum(cost,2):>7} {cov:>5}{note}")
+    if any(r[4].split("/")[0] != r[4].split("/")[1] for r in rows):
+        print("\nNote: agents with fewer scored evals are averaged over the evals they have.")
 
 def cmd_media(cat):
     master = load("master")
@@ -295,20 +367,35 @@ def cmd_media(cat):
     print(f"== media.{cat} ({len(items)} models, top 20 by Elo) ==")
     for m in sorted(items, key=lambda x: -(x.get("elo") or 0))[:20]:
         ci = m.get("lower95ci"); cc = m.get("upper95ci")
-        print(f"  {m.get('elo','-'):>8}  {m['name'][:48]:48} [{fnum(ci)}–{fnum(cc)}] {m.get('creator',{}).get('name','')}")
+        print(f"  {fnum(m.get('elo'),0):>8}  {m.get('name','?')[:48]:48} [{fnum(ci)}–{fnum(cc)}] "
+              f"{(m.get('creator') or {}).get('name','')}")
+
+# Speech categories use different metrics: Elo for TTS, word error rate (lower is
+# better) for STT, and the Speech-to-Speech index for STS.
+SPEECH_METRIC = {"tts": ("elo", "Elo", False, 1, 0), "ttsControlledVoice": ("elo", "Elo", False, 1, 0),
+                 "sttNonStreaming": ("werIndex", "WER %", True, 100, 2),
+                 "sttStreaming": ("werIndex", "WER %", True, 100, 2),
+                 "sts": ("stsIndex", "STS idx", False, 1, 1)}
 
 def cmd_speech(cat):
     master = load("master")
     items = master["speech"].get(cat)
     if not items:
         print("Categories:", ", ".join(master["speech"].keys())); return
-    print(f"== speech.{cat} ({len(items)} models, top 20) ==")
-    for m in sorted(items, key=lambda x: -(x.get("elo") or 0))[:20]:
-        print(f"  {m.get('elo','-'):>8}  {m['name'][:48]:48} {m.get('creatorName','')}")
+    field, label, asc, scale, d = SPEECH_METRIC.get(cat, ("elo", "Elo", False, 1, 0))
+    present = [m for m in items if isinstance(m.get(field), (int, float))]
+    present.sort(key=lambda m: m[field], reverse=not asc)
+    rows = present + [m for m in items if m not in present]
+    order = "lower is better" if asc else "higher is better"
+    print(f"== speech.{cat} ({len(items)} models, top 20 by {field}, {order}) ==")
+    print(f"  {label:>8}  {'Model':48} Creator/host")
+    for m in rows[:20]:
+        who = m.get("creatorName") or m.get("hostName") or ""
+        print(f"  {fnum(m.get(field),d,scale):>8}  {m.get('name','?')[:48]:48} {who}")
 
 def cmd_benchmarks():
     models = load("models")["models"]
-    n = len(models)
+    n = len(models) or 1
     print(f"{'Benchmark':34} {'Filled':>6} {'Coverage':>6}")
     print("-" * 50)
     for c in BENCH_COLS:
@@ -325,13 +412,14 @@ def cmd_search(term):
         print("Usage: aa_query.py search <term>   (example: search grok)")
         sys.exit(2)
     models = load("models")["models"]
-    t = term.lower()
-    for m in models:
-        if t in m["slug"].lower() or t in m["name"].lower():
-            print(f"  {m['slug']:36} {m['name']:60} II={fnum(m.get('intelligenceIndex'))} dep={m.get('deprecated')}")
+    hits = find(models, term)
+    if not hits:
+        print("Not found:", term)
+    for m in hits:
+        print(f"  {m['slug']:36} {m['name']:60} II={fnum(m.get('intelligenceIndex'))} dep={m.get('deprecated')}")
 
 def main():
-    if len(sys.argv) < 2:
+    if len(sys.argv) < 2 or any(a in ("-h", "--help", "help") for a in sys.argv[1:]):
         print(__doc__); return
     cmd, args = sys.argv[1], sys.argv[2:]
     fn = {"stats": cmd_stats, "benchmarks": cmd_benchmarks, "changelog": cmd_changelog,
@@ -340,8 +428,10 @@ def main():
           "search": cmd_search}.get(cmd)
     if not fn:
         print("Commands: stats models model fp providers agents media speech benchmarks changelog search")
-        return
-    if cmd in ("media", "speech", "model", "search"):
+        sys.exit(2)
+    if cmd in ("model", "search"):
+        fn(" ".join(args))              # allow multi-word terms: search gpt 5
+    elif cmd in ("media", "speech"):
         fn(args[0] if args else "")
     elif cmd in ("stats", "benchmarks", "changelog", "agents"):
         fn()
