@@ -49,8 +49,7 @@ def pct_scales(models, cols):
     results within a column."""
     out = {}
     for c in cols:
-        vals = [v for v in (get(m, c) for m in models)
-                if isinstance(v, (int, float)) and not isinstance(v, bool)]
+        vals = [v for v in (m.get(c) for m in models) if isinstance(v, (int, float))]
         out[c] = 100.0 if vals and min(vals) >= 0 and max(vals) <= 1.5 else 1.0
     return out
 
@@ -340,24 +339,13 @@ def cmd_agents():
     master = load("master")
     rows = []
     for a in master["codingAgents"]:
-        # indexScore is AA's published index; recompute only if it is absent.
-        evals = a.get("evals") or []
-        scored = [e for e in evals if e.get("mean")]
-        idx = a.get("indexScore")
-        if idx is None and scored:
-            w = sum(e["weight"] for e in scored)
-            idx = sum(e["mean"]["reward"] * e["weight"] for e in scored) / w if w else None
         cost = (a.get("mean") or {}).get("costUsd")
-        cov = f"{len(scored)}/{len(evals)}"
-        rows.append((idx, a["agentName"], a["display"]["model"], cost, cov, a.get("isUnavailable")))
-    rows.sort(key=lambda r: -(r[0] if r[0] is not None else -1))
+        rows.append((a.get("indexScore") or 0, a["agentName"], a["display"]["model"], cost))
+    rows.sort(key=lambda r: -r[0])
     print("== CODING AGENTS (AA index = weighted mean reward) ==")
-    print(f"  {'index':>5}  {'Agent':28} {'Model':40} {'$/task':>7} {'evals':>5}")
-    for idx, agent, model, cost, cov, unavailable in rows:
-        note = "  (unavailable)" if unavailable else ""
-        print(f"  {fnum(idx,3):>5}  {agent[:28]:28} {model[:40]:40} {fnum(cost,2):>7} {cov:>5}{note}")
-    if any(r[4].split("/")[0] != r[4].split("/")[1] for r in rows):
-        print("\nNote: agents with fewer scored evals are averaged over the evals they have.")
+    print(f"  {'index':>5}  {'Agent':28} {'Model':40} {'$/task':>7}")
+    for idx, agent, model, cost in rows:
+        print(f"  {idx:.3f}  {agent[:28]:28} {model[:40]:40} {fnum(cost,2):>7}")
 
 def cmd_media(cat):
     master = load("master")
@@ -367,8 +355,8 @@ def cmd_media(cat):
     print(f"== media.{cat} ({len(items)} models, top 20 by Elo) ==")
     for m in sorted(items, key=lambda x: -(x.get("elo") or 0))[:20]:
         ci = m.get("lower95ci"); cc = m.get("upper95ci")
-        print(f"  {fnum(m.get('elo'),0):>8}  {m.get('name','?')[:48]:48} [{fnum(ci)}–{fnum(cc)}] "
-              f"{(m.get('creator') or {}).get('name','')}")
+        print(f"  {fnum(m.get('elo'),0):>8}  {m['name'][:48]:48} [{fnum(ci)}–{fnum(cc)}] "
+              f"{m.get('creator',{}).get('name','')}")
 
 # Speech categories use different metrics: Elo for TTS, word error rate (lower is
 # better) for STT, and the Speech-to-Speech index for STS.
@@ -391,11 +379,11 @@ def cmd_speech(cat):
     print(f"  {label:>8}  {'Model':48} Creator/host")
     for m in rows[:20]:
         who = m.get("creatorName") or m.get("hostName") or ""
-        print(f"  {fnum(m.get(field),d,scale):>8}  {m.get('name','?')[:48]:48} {who}")
+        print(f"  {fnum(m.get(field),d,scale):>8}  {m['name'][:48]:48} {who}")
 
 def cmd_benchmarks():
     models = load("models")["models"]
-    n = len(models) or 1
+    n = len(models)
     print(f"{'Benchmark':34} {'Filled':>6} {'Coverage':>6}")
     print("-" * 50)
     for c in BENCH_COLS:
@@ -419,7 +407,7 @@ def cmd_search(term):
         print(f"  {m['slug']:36} {m['name']:60} II={fnum(m.get('intelligenceIndex'))} dep={m.get('deprecated')}")
 
 def main():
-    if len(sys.argv) < 2 or any(a in ("-h", "--help", "help") for a in sys.argv[1:]):
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
         print(__doc__); return
     cmd, args = sys.argv[1], sys.argv[2:]
     fn = {"stats": cmd_stats, "benchmarks": cmd_benchmarks, "changelog": cmd_changelog,

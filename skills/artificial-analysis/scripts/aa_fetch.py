@@ -75,9 +75,7 @@ PAT_RAW = re.compile(r'"manifest":\{"path":"([^"]+)","key":"([a-f0-9]+)"')
 
 
 def fetch(url, binary=False, tries=3):
-    """Retry transient network failures so datasets are not silently skipped.
-    Three attempts with 1.5 s / 3 s backoff cover brief CDN hiccups; the 40 s
-    timeout leaves room for the largest (~several MB) manifests on slow links."""
+    """Retry transient network failures so datasets are not silently skipped."""
     last = None
     for n in range(tries):
         try:
@@ -180,9 +178,8 @@ def save(obj, alias, hname):
         write_json(f"{CACHE}/{alias}.json", obj)
 
 
-def process_page(page, meta, claimed):
-    """Return (new_manifest_count, observed_hashes, had_error).
-    `claimed` maps alias -> (hash, page) for aliases already written in this run."""
+def process_page(page, meta):
+    """Return (new_manifest_count, observed_hashes, had_error)."""
     url = BASE + page
     seen = set()
     try:
@@ -217,18 +214,6 @@ def process_page(page, meta, claimed):
             alias = classify(obj, page)
             if alias is None:
                 raise ValueError("Unrecognized data schema; alias was not updated")
-            prev = claimed.get(alias)
-            if prev and prev[0] != hname:
-                # Several pages expose models_detail. If they disagree (e.g. AA updated
-                # mid-scan), keep the first so the alias does not flip between runs.
-                if not cached:
-                    atomic_write(f"{CACHE}/{hname}.txt", raw)
-                    save(obj, None, hname)
-                    n += 1
-                found.add(alias)
-                print(f"  ~ {path} -> {alias} differs from {prev[1]} ({prev[0]}); keeping the first")
-                continue
-            claimed[alias] = (hname, page)
             if cached:
                 write_json(f"{CACHE}/{alias}.json", obj)
             else:
@@ -313,9 +298,9 @@ def run():
     except ValueError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 2
-    total, seen, errors, claimed = 0, set(), 0, {}
+    total, seen, errors = 0, set(), 0
     for pg in pages:
-        n, s_, e = process_page(pg, meta, claimed)
+        n, s_, e = process_page(pg, meta)
         total += n; seen |= s_; errors += bool(e)
     meta["last_run"] = now()
     meta["last_errors"] = errors
@@ -357,7 +342,7 @@ def unlock(handle):
 
 
 def main():
-    if any(a in ("-h", "--help", "help") for a in sys.argv[1:]):
+    if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help", "help"):
         print(__doc__); return 0
     os.makedirs(CACHE, exist_ok=True)
     if len(sys.argv) > 1 and sys.argv[1] == "list":

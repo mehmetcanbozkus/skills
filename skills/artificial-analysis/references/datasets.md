@@ -28,10 +28,8 @@ Data structure notes from that inspection:
   them, so `classify()` takes the page path. Preserve this distinction when adding sections.
 - Three endpoint variants are published: `providers` (29 fields, full version — use this),
   `providers_lite` (23 fields), and `providers_index` (6 fields).
-- Endpoint accuracy lived only in `master.json → hostModels`; `providers.json`'s
-  `endpointAccuracy` was empty for every endpoint (966 then, 987 on 2026-09-29). Only
-  `gpt-oss-120b` was measured: 16 hosts initially, 13 of 15 `hostModels` entries on
-  2026-09-29.
+- Endpoint accuracy lived only in `master.json → hostModels` (`providers.json`'s
+  `endpointAccuracy` was empty), and only `gpt-oss-120b` endpoints were measured.
 - `master.json → speech`: `tts`/`ttsControlledVoice` rows have `elo`; `sttNonStreaming`/
   `sttStreaming` have `werIndex` (fraction, lower is better) and
   `timeToFinalTranscriptSeconds` instead; `sts` has `stsIndex` (0–100).
