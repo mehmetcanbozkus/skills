@@ -2,12 +2,13 @@
 
 ## Page-to-dataset mapping
 
-Observed in September 2026:
+Observed in October 2026:
 
 | Page | Output files |
 |---|---|
-| `/` | `master.json` (Elo, coding agents, changelog, hostModels), `providers_lite.json` |
+| `/` | `master.json` (models, capability flags, Cyber Index, Decision Index, coding agents, changelog), `media_image.json`, `media_video.json`, `speech.json`, `providers_tasks.json` |
 | `/models` | `models.json`, `providers.json` |
+| `/leaderboards/providers` | `providers_board.json` (all endpoints incl. price-only; `features`, `pricing`, `performance` percentiles) |
 | `/trends` | `trends.json`, `providers_index.json` |
 | `/evaluations/<evaluation>` | `models_detail.json` (several pages expose the same dataset) |
 | `/image/models` | `image_timeseries.json` |
@@ -15,9 +16,11 @@ Observed in September 2026:
 | `/text-to-speech/models` | `tts_timeseries.json` |
 
 The September 2026 inspection found no additional manifests on arena, leaderboard,
-`/agents`, `/providers/*`, `/hardware-inference-stack`, or `/microevals` pages. Arena
-Elo data was in `master.json`; `/models/<slug>` returned the same manifests as `/models`.
+`/agents`, `/providers/*`, `/hardware-inference-stack`, or `/microevals` pages.
+`/models/<slug>` returned the same manifests as `/models`.
 These are observations of the site at that time. Recheck when a new section is needed.
+In October 2026, music, hardware inference stack, chatbots, and search API pages carried their
+data only inline in the page HTML (Next.js payload), not as manifests; this fetcher skips them.
 
 Data structure notes from that inspection:
 
@@ -26,42 +29,59 @@ Data structure notes from that inspection:
 - **Image and video time series have identical structures:** model UUID →
   `[{intervalStartDate, medianGenerationTimeSeconds}]`. Only the source page distinguishes
   them, so `classify()` takes the page path. Preserve this distinction when adding sections.
-- Three endpoint variants are published: `providers` (29 fields, full version — use this),
-  `providers_lite` (23 fields), and `providers_index` (6 fields).
-- Endpoint accuracy lived only in `master.json → hostModels` (`providers.json`'s
-  `endpointAccuracy` was empty), and only `gpt-oss-120b` endpoints were measured.
-- `master.json → speech`: `tts`/`ttsControlledVoice` rows have `elo`; `sttNonStreaming`/
-  `sttStreaming` have `werIndex` (fraction, lower is better) and
-  `timeToFinalTranscriptSeconds` instead; `sts` has `stsIndex` (0–100).
+- `providers_board` has ~200 more endpoints than `providers` (price-only, `performance: null`);
+  ids match `providers.json`, so `aa_query.py providers` merges both by id.
 - `master.json → codingAgents[]` carries `indexScore` (equal to the weight-summed
   `evals[].mean.reward`, weights summing to 1) and `mean.costUsd` per task.
+- Endpoint variants: `providers` (29 fields, full version — use this), `providers_tasks`
+  (8 fields, adds `intelligenceIndexTimePerTask`), and `providers_index` (6 fields).
+- Media Elo: `media_image.json`/`media_video.json` → `media.<category>[]` with `elo`,
+  `ciDelta`, `price` ($/1k images or $/min of video), `creator`; `imageLeaderboards`/`videoLeaderboards` hold the top-10
+  history per category.
+- `speech.json → speech`: `ttsHostModels`/`ttsControlledVoiceHostModels` (Elo in
+  `model.qualityElo`, one `isRepresentative` row per model), `sttModels`
+  (`representativeHostModel.aaWerIndex`), `sttStreamingHostModels` (`aaWerStreamingIndex`),
+  `stsArenaResults` (`elo`), `stsHostModels` (latency/cost by `modelId`).
 
-## Fetcher and query behavior
+<details>
+<summary>Old layout (September 2026)</summary>
 
-- Each manifest is cached under its hash (`<hash>.txt` raw, `<hash>.json` decrypted) and
-  copied to an alias such as `models.json`. Writes go to a temp file and are replaced
-  atomically. A lock rejects a second concurrent fetch on the same cache.
-- An unrecognized schema, a page without manifests, or a missing expected dataset is an
-  error (exit code `1`). Network failures are retried up to three times.
-- When a hash is already cached, its alias is regenerated from the raw cache, which
-  repairs corrupt aliases without downloading again.
-- Obsolete hash files are pruned only after a complete, successful `all` run.
-- `_meta.json` records the last attempt (`last_run`) separately from the last successful
-  full scan (`last_successful_full_run`). Partial runs do not advance the full-scan date.
-  `aa_query.py stats` warns when the full scan is 7+ days old, unknown, or the last
-  fetch had errors.
+`/` published `master.json` with `media`, `speech`, and `hostModels` (endpoint accuracy,
+only `gpt-oss-120b` on 16 hosts) plus `providers_lite.json` (23 fields). Media categories
+were `textToVideoAudio`/`imageToVideoAudio` with `lower95ci`/`upper95ci`. `master.json →
+speech` had `elo` (TTS), `werIndex` and `timeToFinalTranscriptSeconds` (STT), and
+`stsIndex` (STS). `classify()` still maps `providers_lite` if it reappears.
+</details>
+
+## Fetch behavior (`aa_fetch.py all`)
+
+- Downloads new hashes and updates their aliases. Files are written to temporary files
+  and replaced atomically. A second fetch targeting the same cache waits for the first (`fcntl` lock).
+- Treats an unrecognized structure or a missing expected dataset as an error. An old
+  alias already on disk does not count as a successful refresh.
+- **Prunes** obsolete raw files only after a **complete, successful** scan. If any page
+  fails, pruning is skipped to avoid deleting hashes that are still in use.
+- Records the last attempt (`last_run`) separately from the last successful full scan
+  (`last_successful_full_run`) in `_meta.json`. `aa_query.py stats` warns when that full
+  scan is at least seven days old, its date is unknown, or the last fetch had errors.
 - `aa_query.py` shows a column as % only if its values fall in [0, 1.5]. This is a
   heuristic, not a schema guarantee; recheck raw values if scales change or mix.
-- Without `models_detail.json`, `models`/`model`/`fp` still work without the breakdown
-  fields and print a warning.
+- Retries transient network failures up to three attempts. A `KNOWN_PAGES` entry
+  returning no manifests is an error because these pages were verified to contain them.
+- When a hash is already cached, its alias is regenerated from the raw cache, repairing
+  stale or corrupt aliases without another download.
 
 ## Inspecting a new page or section
 
 1. Fetch the page with `curl -H 'User-Agent: Mozilla/5.0'`.
 2. Look for `"manifest":{"path":"/data/<hash>.txt","key":"<64-hex>"}` in its HTML;
    it may also use the escaped `\"manifest\"` form.
-3. Run `scripts/aa_fetch.py <page-path>` (no leading slash) to download and decrypt the manifest:
+3. Run `scripts/aa_fetch.py <page-path>` (no leading slash; Git Bash on Windows rewrites
+   `/models` into a filesystem path) to download and decrypt the manifest:
    key bytes → SHA-256(key)[:12] = IV → AES-GCM decrypt → gunzip → JSON.
-4. Raw arena votes and microeval data were absent from these manifests in the previous
-   inspection, while arena Elo was in `master.json`. This method only uses manifests
-   published on the page and does not provide premium data access.
+4. When adding a structure to `classify()`, add a case to `tests/test_classify.py` and run
+   it with `.venv/bin/python tests/test_classify.py`. `python3 tests/test_query.py` covers
+   variant grouping.
+5. Raw arena votes and microeval data were absent from these manifests in the previous
+   inspection. This method only uses manifests published on the page and does not
+   provide premium data access.

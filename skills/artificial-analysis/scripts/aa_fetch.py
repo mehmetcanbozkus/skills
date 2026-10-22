@@ -42,9 +42,10 @@ CACHE = os.path.expanduser("~/.cache/aa-data")
 UA = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/126 Safari/537.36"}
 
 # Known pages containing datasets
-# Page-to-dataset mapping (verified in September 2026):
-#   /                    -> master, providers_lite
+# Page-to-dataset mapping (verified in October 2026):
+#   /                    -> master, media_image, media_video, speech, providers_tasks
 #   /models              -> models, providers
+#   /leaderboards/providers -> providers_board (all endpoints incl. price-only, feature flags)
 #   /trends              -> trends (NOT a time series: a compact model list with 23 fields)
 #   /evaluations/*       -> models_detail  (either page is sufficient; both are kept for redundancy)
 #   /image/models        -> image_timeseries
@@ -52,14 +53,15 @@ UA = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit
 #   /text-to-speech/models -> tts_timeseries
 # NOTE: /models/<slug> returns the SAME manifests as /models; no extra fetch is needed.
 KNOWN_PAGES = [
-    "/", "/models", "/trends",
+    "/", "/models", "/leaderboards/providers", "/trends",
     "/evaluations/artificial-analysis-intelligence-index",
     "/evaluations/omniscience",
     "/image/models", "/video/models", "/text-to-speech/models",
 ]
 EXPECTED_DATASETS = {
-    "/": {"master", "providers_lite"},
+    "/": {"master", "media_image", "media_video", "speech"},
     "/models": {"models", "providers"},
+    "/leaderboards/providers": {"providers_board"},
     "/trends": {"trends", "providers_index"},
     "/evaluations/artificial-analysis-intelligence-index": {"models_detail"},
     "/evaluations/omniscience": {"models_detail"},
@@ -103,6 +105,12 @@ def classify(obj, page=""):
     datasets with identical structures, such as image and video time series."""
     if isinstance(obj, dict) and "codingAgents" in obj:
         return "master"
+    if isinstance(obj, dict) and "imageLeaderboards" in obj:
+        return "media_image"
+    if isinstance(obj, dict) and "videoLeaderboards" in obj:
+        return "media_video"
+    if isinstance(obj, dict) and isinstance(obj.get("speech"), dict):
+        return "speech"
     if isinstance(obj, dict) and "models" in obj and isinstance(obj["models"], list) and obj["models"]:
         m0 = obj["models"][0]
         if "briefcaseElo" in m0 or "math500" in m0:
@@ -111,7 +119,9 @@ def classify(obj, page=""):
             return "models" if "capabilities" in m0 or "hle" in m0 else "trends"
     if isinstance(obj, list) and obj and isinstance(obj[0], dict):
         k = obj[0]
-        # AA publishes THREE endpoint datasets with the same records across pages.
+        if "features" in k and "pricing" in k:
+            return "providers_board"
+        # AA publishes several endpoint datasets with the same records.
         # Use distinguishing fields so hash order cannot cause one set to overwrite another.
         if "host" in k and "price1mInputTokens" in k and "timescaleData" in k:
             # Full version: includes variance, performanceByPromptType, and contextWindowTokens.
@@ -119,6 +129,8 @@ def classify(obj, page=""):
                 return "providers"
             return "providers_lite"      # Same records, with six fewer fields.
         if "host" in k and "modelSlug" in k and "price1mInputTokens" not in k:
+            if "intelligenceIndexTimePerTask" in k:
+                return "providers_tasks"  # Index plus per-endpoint cost/time per task.
             return "providers_index"     # Name/slug index only.
     if isinstance(obj, dict) and obj:
         v = next(iter(obj.values()))
@@ -307,7 +319,8 @@ def run():
     if cmd == "all" and errors == 0:
         meta["last_successful_full_run"] = meta["last_run"]
     save_meta(meta)
-    msg = f"\nDone. {total} new manifests. Cache: {CACHE}"
+    msg = (f"\nDone. {total} new manifests. Cache: {CACHE}\n"
+           f"Last successful full scan: {meta.get('last_successful_full_run') or 'unknown'}")
     # Pruning is safe only after a COMPLETE, SUCCESSFUL scan; an incomplete scan
     # could otherwise remove a hash that is still in use.
     if cmd == "all" and errors == 0:
@@ -352,8 +365,10 @@ def main():
     # Do not delete the lock file: all fetchers must coordinate on the same file.
     with open(f"{CACHE}/.fetch.lock", "a+") as lock:
         if not try_lock(lock):
-            print("ERROR: Another aa_fetch process is updating this cache.", file=sys.stderr)
-            return 1
+            # Concurrent agents want the same refresh; wait, then rerun (cached hashes are cheap).
+            print("Another aa_fetch process is updating this cache; waiting...", file=sys.stderr)
+            while not try_lock(lock):
+                time.sleep(1)
         try:
             return run()
         finally:

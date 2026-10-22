@@ -4,9 +4,13 @@
 Usage:
   aa_query.py stats | benchmarks | changelog | search <term>
   aa_query.py models [--top N] [--sort <field>] [--asc] [--min-ii X] [--open-weights] [--all]
+                     [--creator <name>] [--reasoning|--no-reasoning] [--vision] [--min-context N] [--group]
   aa_query.py model <slug-fragment>
-  aa_query.py fp [--tier top|mid|budget|all] [--top N]
-  aa_query.py providers [--model <slug-fragment>] [--top N]
+  aa_query.py compare <slug-or-fragment> <slug-or-fragment> ...
+  aa_query.py fp [--tier top|mid|budget|all] [--top N] [--group]
+  aa_query.py cyber | decision
+  aa_query.py providers [--model <slug-fragment>] [--sort speed|price|ttfc] [--top N]
+                        [--function-calling] [--json-mode]
 
   --sort accepts dotted paths: --sort timescaleData.medianOutputSpeed
   --asc sorts ascending (required for lowest price or latency)
@@ -37,6 +41,9 @@ def load(name, required=True):
         # aa_fetch.py rebuilds aliases from the raw cache, so a refetch repairs this.
         print(f"{name}.json is unreadable ({str(e)[:60]}). Repair with: aa_fetch.py all")
         sys.exit(1)
+
+def yn(v):
+    return "-" if v is None else ("Y" if v else "N")
 
 def fnum(v, d=1, scale=1.0):
     if v is None: return "-"
@@ -92,8 +99,8 @@ def cmd_stats():
     models = load("models")["models"]
     active = [m for m in models if not m.get("deprecated")]
     print(f"LLM models: {len(models)} (active: {len(active)})")
-    for name in ["models_detail", "master", "providers", "providers_lite", "providers_index",
-                 "trends", "image_timeseries", "video_timeseries", "tts_timeseries"]:
+    for name in ["models_detail", "master", "media_image", "media_video", "speech", "providers",
+                 "providers_tasks", "providers_board", "providers_index", "trends", "image_timeseries", "video_timeseries", "tts_timeseries"]:
         p = f"{CACHE}/{name}.json"
         if os.path.exists(p):
             try:
@@ -140,6 +147,15 @@ def argnum(args, i, flag, cast):
     except ValueError:
         print(f"ERROR: {flag} requires a numeric value; received '{raw}'."); sys.exit(2)
 
+def best_variants(rows):
+    """Keep the first row per release (e.g. Max/Xhigh/High of one model); rows must be pre-sorted."""
+    seen, out = set(), []
+    for m in rows:
+        key = (m.get("release") or {}).get("slug") or m["slug"]
+        if key not in seen:
+            seen.add(key); out.append(m)
+    return out
+
 BENCH_COLS = ["intelligenceIndex","hle","gpqa","scicode","aime25","livecodebench","terminalBench40",
     "terminalBench21","tau2","tauBanking","gdpval","gdpvalNormalized","gdpPdfAllPass","critpt","lcr",
     "omniscience","mmmuPro","ifbench","analystAgent","automationBenchPartialScore","harveyLab","mlcrOverall",
@@ -150,7 +166,8 @@ SHOWN_COLS = {"intelligenceIndex", "hle", "gpqa", "scicode", "terminalBench40", 
 
 def cmd_models(argv):
     models = merged_models()
-    top, sort, minii, ow, asc = 20, "intelligenceIndex", 0, False, False
+    top, sort, minii, asc, group = 20, "intelligenceIndex", 0, False, False
+    filters = []
     args = argv[:]
     i = 0
     while i < len(args):
@@ -158,19 +175,31 @@ def cmd_models(argv):
         if a == "--top": top = argnum(args, i, a, int); i += 1
         elif a == "--sort": sort = argval(args, i, a); i += 1
         elif a == "--min-ii": minii = argnum(args, i, a, float); i += 1
-        elif a == "--open-weights": ow = True
+        elif a == "--open-weights": filters.append(lambda m: m.get("isOpenWeights"))
         elif a == "--asc": asc = True
         elif a == "--all": top = 10**9
+        elif a == "--group": group = True
+        elif a == "--creator":
+            c = argval(args, i, a).lower(); i += 1
+            filters.append(lambda m, c=c: c in " ".join(((m.get("creator") or {}).get(k) or "")
+                                                        for k in ("slug", "name")).lower())
+        elif a == "--reasoning": filters.append(lambda m: m.get("isReasoning") is True)
+        elif a == "--no-reasoning": filters.append(lambda m: m.get("isReasoning") is False)
+        elif a == "--vision": filters.append(lambda m: m.get("inputModalityImage") is True)
+        elif a == "--min-context":
+            n = argnum(args, i, a, int); i += 1
+            filters.append(lambda m, n=n: (m.get("contextWindowTokens") or 0) >= n)
         else:
-            print(f"ERROR: unknown option '{a}'. Valid options: --top --sort --min-ii --open-weights --asc --all")
+            print(f"ERROR: unknown option '{a}'. Valid options: --top --sort --min-ii --open-weights --asc "
+                  "--all --creator --reasoning --no-reasoning --vision --min-context --group")
             sys.exit(2)
         i += 1
-    rows = [m for m in models if not m.get("deprecated") and (m.get("intelligenceIndex") or 0) >= minii]
-    if ow: rows = [m for m in rows if m.get("isOpenWeights")]
-    # Sort numeric values; missing values go last in either direction.
+    rows = [m for m in models if not m.get("deprecated") and (m.get("intelligenceIndex") or 0) >= minii
+            and all(f(m) for f in filters)]
     if not rows:
-        print(f"No models match the filters (--min-ii {minii}" + (", --open-weights" if ow else "") + ").")
+        print(f"No active models match: {' '.join(argv)}")
         return
+    # Sort numeric values; missing values go last in either direction.
     present = [m for m in rows if numeric(m, sort) is not None]
     missing = [m for m in rows if numeric(m, sort) is None]
     if not present:
@@ -178,7 +207,9 @@ def cmd_models(argv):
               f"      Sortable fields: {SORTABLE_HINT}")
         sys.exit(2)
     present.sort(key=lambda m: numeric(m, sort), reverse=not asc)
-    rows = (present + missing)[:top]
+    rows = present + missing
+    if group: rows = best_variants(rows)
+    rows = rows[:top]
     extra = None if sort in SHOWN_COLS else sort.split(".")[-1][:9]
     sc = pct_scales(models, ["hle", "gpqa", "scicode", "terminalBench40", "tauBanking"])
     extra_scale = pct_scales(models, [sort])[sort] if extra and sort in BENCH_COLS else 1.0
@@ -186,7 +217,8 @@ def cmd_models(argv):
     head = (f"{'#':>2} {'Model':44} {'II':>4} {'HLE':>5} {'GPQA':>5} {'SciC':>5} {'TB4':>5} "
             f"{'τ2b':>5} {'$in':>5} {'$out':>5} {'t/s':>5} {'OW':>2}")
     if extra: head += f" {extra:>10}"
-    print(f"sort: {sort} ({'ascending' if asc else 'descending'}), available for {len(present)} models")
+    print(f"sort: {sort} ({'ascending' if asc else 'descending'}), available for {len(present)} models"
+          + ("; best variant per model" if group else ""))
     print(head)
     print("-" * (108 + (11 if extra else 0)))
     for i, m in enumerate(rows, 1):
@@ -231,22 +263,74 @@ def find(models, term):
 
 def cmd_model(term):
     if not term:
-        print("Usage: aa_query.py model <slug-fragment>   (example: model fable-5-1)")
+        print("Usage: aa_query.py model <slug-fragment>   (example: model gpt-oss-120b)")
         sys.exit(2)
     models = merged_models()
     hits = find(models, term)
     if not hits:
         print("Not found:", term); return
+    hits.sort(key=lambda m: m["slug"].lower() != term.lower())  # exact slug first
     for m in hits[:3]:
         print(f"== {m['name']}  (slug: {m['slug']}) ==")
         for k in sorted(m.keys()):
             v = m[k]
+            if v is None: continue
             s = str(v) if isinstance(v, (int, float, str, bool)) else json.dumps(v, ensure_ascii=False)
             print(f"  {k:42} = {s}")
         print()
 
+def cmd_compare(terms):
+    if len(terms) < 2:
+        print("Usage: aa_query.py compare <slug-or-fragment> <slug-or-fragment> ...  "
+              "(example: compare claude-opus-5-5 gpt-6-1-sol)")
+        sys.exit(2)
+    models = merged_models()
+    rows = []
+    for t in terms:
+        tl = t.lower()
+        exact = [m for m in models if m["slug"].lower() == tl]
+        # A fragment such as 'gpt-6-1-sol' matches every active variant (Max, Xhigh, High...).
+        hits = exact or find([m for m in models if not m.get("deprecated")], t)
+        if not hits:
+            print(f"'{t}' matches no active model. Try: aa_query.py search {t}"); continue
+        hits.sort(key=lambda m: -(m.get("intelligenceIndex") or 0))
+        if len(hits) > 6: print(f"'{t}' matches {len(hits)} models; showing the top 6 by II.")
+        rows += [m for m in hits[:6] if m not in rows]
+    if not rows: sys.exit(1)
+    print("$ = per 1M tokens (blend 3:1); TTFC and s/task in seconds; tok/task = output tokens per II task")
+    print(f"{'Model':40} {'II':>4} {'$in':>5} {'$out':>5} {'blend':>5} {'t/s':>4} {'TTFC':>6} "
+          f"{'$/task':>7} {'s/task':>6} {'tok/task':>8} {'ctx K':>5} {'R':>1} {'OW':>2} {'img':>3}")
+    print("-" * 115)
+    for m in rows:
+        ts = m.get("timescaleData") or {}
+        print(f"{m['name'][:40]:40} {fnum(m.get('intelligenceIndex')):>4} {fnum(m.get('price1mInputTokens'),2):>5} "
+              f"{fnum(m.get('price1mOutputTokens'),2):>5} {fnum(m.get('price1mBlended0To3To1'),2):>5} "
+              f"{fnum(ts.get('medianOutputSpeed'),0):>4} {fnum(ts.get('medianTimeToFirstChunk'),1):>6} "
+              f"{fnum(numeric(m, 'intelligenceIndexCostPerTask.cost.total'),3):>7} "
+              f"{fnum(m.get('intelligenceIndexTimePerTask'),0):>6} "
+              f"{fnum(numeric(m, 'intelligenceIndexOutputTokensPerTask.output'),0):>8} "
+              f"{fnum((m.get('contextWindowTokens') or 0)/1000 or None,0):>5} "
+              f"{'Y' if m.get('isReasoning') else '':>1} {'Y' if m.get('isOpenWeights') else '':>2} "
+              f"{'Y' if m.get('inputModalityImage') else '':>3}")
+
+def cmd_cyber():
+    rows = sorted(load("master")["cyberIndexModels"], key=lambda x: -(x.get("score") or 0))
+    print("== Cyber Index (score, refusal rate, $/task, mitigation status) ==")
+    for x in rows:
+        print(f"  {fnum(x.get('score')):>5}  {x['name'][:40]:40} {(x.get('creator') or {}).get('name',''):14} "
+              f"refusal {fnum(x.get('refusalRate'),2):>5}  ${fnum(x.get('costPerTask'),3):>6}  {x.get('mitigationStatus') or '-'}")
+
+def cmd_decision():
+    rows = sorted(load("master")["decisionIndexContestants"], key=lambda x: -(x.get("indexScore") or 0))
+    print("== Decision Index (index score; $/task; seconds/task; component scores) ==")
+    for x in rows:
+        sc = ", ".join(f"{k}={fnum(v)}" for k, v in (x.get("scores") or {}).items())
+        t = x.get("timePerTaskMs")
+        print(f"  {fnum(x.get('indexScore')):>5}  {x['name'][:40]:40} {x.get('hostName',''):12} "
+              f"${fnum(x.get('costPerTaskUsd'),4):>7} {fnum(t/1000 if t else None,1):>6}s  {sc}")
+
 def cmd_fp(argv):
-    tier, top = "all", 20
+    tier, top, group = "all", 20, False
     ranges = {"top": (40, 999), "mid": (25, 40), "budget": (0, 25), "all": (0, 999)}
     i = 0
     while i < len(argv):
@@ -256,8 +340,9 @@ def cmd_fp(argv):
             if tier not in ranges:
                 print(f"ERROR: invalid --tier '{tier}'. Valid values: {', '.join(ranges)}"); sys.exit(2)
         elif a == "--top": top = argnum(argv, i, a, int); i += 1
+        elif a == "--group": group = True
         else:
-            print(f"ERROR: unknown option '{a}'. Valid options: --tier --top"); sys.exit(2)
+            print(f"ERROR: unknown option '{a}'. Valid options: --tier --top --group"); sys.exit(2)
         i += 1
     models = [m for m in merged_models() if not m.get("deprecated")]
     lo, hi = ranges[tier]
@@ -272,8 +357,10 @@ def cmd_fp(argv):
             continue
         cost = numeric(m, "intelligenceIndexCostPerTask.cost.total")
         sp = (m.get("timescaleData") or {}).get("medianOutputSpeed")
-        rows.append((m["name"], ii, b, ii/b, cost, sp, m.get("isOpenWeights")))
-    rows.sort(key=lambda r: -r[3])
+        rows.append(dict(m, _row=(m["name"], ii, b, ii/b, cost, sp, m.get("isOpenWeights"))))
+    rows.sort(key=lambda r: -r["_row"][3])
+    if group: rows = best_variants(rows)
+    rows = [r["_row"] for r in rows]
     print(f"== Price/performance ({tier}: II {lo}-{hi}) — ranked by II/$ ==")
     print(f"{'Model':46} {'II':>4} {'$':>6} {'II/$':>6} {'$/task':>9} {'t/s':>5} {'OW':>2}")
     print("-" * 88)
@@ -286,54 +373,61 @@ def cmd_fp(argv):
         print(f"\n{len(unpriced)} models without a positive blended price were excluded "
               f"(highest II: {best}).")
 
-def accuracy_map():
-    """Endpoint accuracy is stored in master.json -> hostModels rather than providers.json.
-    It covers only a few reference-model endpoints (see references/datasets.md).
-    Both files use the same endpoint slug, e.g. 'cerebras_gpt-oss-120b'."""
-    master = load("master", required=False)
-    if not master: return {}
-    return {h["slug"]: h["endpointAccuracy"] for h in master.get("hostModels", [])
-            if h.get("endpointAccuracy")}
-
 def cmd_providers(argv):
     prov = load("providers")
-    model, top = None, 30
+    board = load("providers_board", required=False) or []
+    feats = {b["id"]: b.get("features") or {} for b in board}
+    known = {p["id"] for p in prov}
+    # Price-only endpoints (speed not benchmarked) exist only in the leaderboard dataset.
+    for b in board:
+        if b["id"] in known: continue
+        pr = b.get("pricing") or {}
+        pin, pout = pr.get("price1mInputTokens"), pr.get("price1mOutputTokens")
+        prov.append({"id": b["id"], "modelSlug": b["model"]["slug"], "shortName": f"{b['label']}, {b['host']['name']}",
+                     "price1mInputTokens": pin, "price1mOutputTokens": pout,
+                     "price1mBlended0To3To1": (3 * pin + pout) / 4 if pin is not None and pout is not None else None})
+    need = []
+    model, top, sort = None, 30, "speed"
+    # sort -> (key, descending); missing values sort last.
+    keys = {"speed": ("timescaleData.medianOutputSpeed", True), "price": ("price1mBlended0To3To1", False),
+            "ttfc": ("timescaleData.medianTimeToFirstChunk", False)}
     i = 0
     while i < len(argv):
         a = argv[i]
         if a == "--model": model = argval(argv, i, a).lower(); i += 1
         elif a == "--top": top = argnum(argv, i, a, int); i += 1
+        elif a == "--function-calling": need.append("functionCalling")
+        elif a == "--json-mode": need.append("jsonMode")
+        elif a == "--asc": pass  # each --sort key already runs best-first (models' habit)
+        elif a == "--sort":
+            sort = argval(argv, i, a); i += 1
+            if sort not in keys:
+                print(f"ERROR: invalid --sort '{sort}'. Valid values: {', '.join(keys)}"); sys.exit(2)
         else:
-            print(f"ERROR: unknown option '{a}'. Valid options: --model --top"); sys.exit(2)
+            print(f"ERROR: unknown option '{a}'. Valid options: --model --sort --top --function-calling --json-mode "
+                  "(sorting is always best-first)"); sys.exit(2)
         i += 1
-    acc = accuracy_map()
-    rows = prov if model is None else [p for p in prov if model in (p.get("modelSlug") or "").lower()]
+    rows = [p for p in prov if (model is None or model in (p.get("modelSlug") or "").lower())
+            and all(feats.get(p["id"], {}).get(f) for f in need)]
     if not rows:
-        print(f"'{model}' matches no endpoints. Find a model slug with: aa_query.py search {model}")
+        print(f"No endpoints match: {' '.join(argv)}. Find a model slug with: aa_query.py search <name>")
         return
-    rows = sorted(rows, key=lambda p: -((p.get("timescaleData") or {}).get("medianOutputSpeed") or 0))
-    print(f"{'Provider+Model':56} {'$in':>6} {'$out':>6} {'t/s':>5} {'acc':>6} {'meaning':>10}")
-    print("-" * 100)
-    shown_acc = 0
+    path, desc = keys[sort]
+    present = sorted((p for p in rows if numeric(p, path) is not None), key=lambda p: numeric(p, path), reverse=desc)
+    rows = present + [p for p in rows if numeric(p, path) is None]
+    print(f"sort: {sort}; $ = per 1M tokens, blended = 3:1 input:output")
+    print(f"{'Provider+Model':56} {'$in':>6} {'$out':>6} {'blend':>6} {'t/s':>5} {'TTFC s':>8} "
+          f"{'FC':>2} {'JSON':>4} {'ctx K':>5}")
+    print("-" * 107)
     for p in rows[:top]:
-        ts = p.get("timescaleData") or {}
-        ea = acc.get(p.get("slug")) or p.get("endpointAccuracy") or {}
-        if ea: shown_acc += 1
+        ts, f = p.get("timescaleData") or {}, feats.get(p["id"], {})
         print(f"{p['shortName'][:56]:56} {fnum(p.get('price1mInputTokens'),2):>6} "
-              f"{fnum(p.get('price1mOutputTokens'),2):>6} {fnum(ts.get('medianOutputSpeed'),0):>5} "
-              f"{(fnum(ea.get('compositeRelativeToReference'),1) if ea else '-'):>6} "
-              f"{(ea.get('significance') or '-')[:10]:>10}")
-    print(f"\n{len(rows)} endpoints (shown: {min(top, len(rows))}).")
-    if not shown_acc:
-        measured = sorted({p.get("modelSlug") for p in prov if p.get("slug") in acc and p.get("modelSlug")})
-        if measured:
-            print(f"acc: AA publishes endpoint accuracy for {len(acc)} endpoints of: "
-                  f"{', '.join(measured)}. View them with: aa_query.py providers --model {measured[0]}")
-        else:
-            print("acc: no endpoint accuracy data in the current cache.")
-    else:
-        print("acc = compositeRelativeToReference (reference: self-hosted SGLang = 100). "
-              "'matches' = no statistically significant difference from the reference.")
+              f"{fnum(p.get('price1mOutputTokens'),2):>6} {fnum(p.get('price1mBlended0To3To1'),2):>6} "
+              f"{fnum(ts.get('medianOutputSpeed'),0):>5} "
+              f"{fnum(ts.get('medianTimeToFirstChunk'),2):>8} {yn(f.get('functionCalling')):>2} "
+              f"{yn(f.get('jsonMode')):>4} {fnum((f.get('contextWindowTokens') or 0) / 1000 or None, 0):>5}")
+    print(f"\n{len(rows)} endpoints (shown: {min(top, len(rows))}). t/s '-' = price listed, speed not "
+          "benchmarked. FC = function calling.")
 
 def cmd_agents():
     master = load("master")
@@ -348,38 +442,42 @@ def cmd_agents():
         print(f"  {idx:.3f}  {agent[:28]:28} {model[:40]:40} {fnum(cost,2):>7}")
 
 def cmd_media(cat):
-    master = load("master")
-    items = master["media"].get(cat)
+    media = {**load("media_image")["media"], **load("media_video")["media"]}
+    items = media.get(cat)
     if not items:
-        print("Categories:", ", ".join(master["media"].keys())); return
-    print(f"== media.{cat} ({len(items)} models, top 20 by Elo) ==")
+        print("Categories:", ", ".join(media.keys())); return
+    unit = "$/1k images" if cat in load("media_image")["media"] else "$/min of video"
+    print(f"== media.{cat} ({len(items)} models, top 20 by Elo; ± = 95% CI; price in {unit}) ==")
     for m in sorted(items, key=lambda x: -(x.get("elo") or 0))[:20]:
-        ci = m.get("lower95ci"); cc = m.get("upper95ci")
-        print(f"  {fnum(m.get('elo'),0):>8}  {m['name'][:48]:48} [{fnum(ci)}–{fnum(cc)}] "
-              f"{m.get('creator',{}).get('name','')}")
+        print(f"  {fnum(m.get('elo')):>7} ±{fnum(m.get('ciDelta'),0):>3}  {m['name'][:48]:48} "
+              f"{(m.get('creator') or {}).get('name',''):16} {fnum(m.get('price'),2):>8}")
 
-# Speech categories use different metrics: Elo for TTS, word error rate (lower is
-# better) for STT, and the Speech-to-Speech index for STS.
-SPEECH_METRIC = {"tts": ("elo", "Elo", False, 1, 0), "ttsControlledVoice": ("elo", "Elo", False, 1, 0),
-                 "sttNonStreaming": ("werIndex", "WER %", True, 100, 2),
-                 "sttStreaming": ("werIndex", "WER %", True, 100, 2),
-                 "sts": ("stsIndex", "STS idx", False, 1, 1)}
+# category -> (source list, name, score, creator, higher_is_better, score label)
+SPEECH = {
+    "tts": ("ttsHostModels", lambda x: x["model"]["name"], lambda x: x["model"].get("qualityElo"),
+            lambda x: x["model"]["creator"]["name"], True, "quality Elo"),
+    "ttsControlledVoice": ("ttsControlledVoiceHostModels", lambda x: x["model"]["name"],
+            lambda x: x["model"].get("qualityElo"), lambda x: x["model"]["creator"]["name"], True, "quality Elo"),
+    "sttNonStreaming": ("sttModels", lambda x: x["name"],
+            lambda x: (x.get("representativeHostModel") or {}).get("aaWerIndex"),
+            lambda x: x["creator"]["name"], False, "WER index, lower is better"),
+    "sttStreaming": ("sttStreamingHostModels", lambda x: x["displayName"], lambda x: x.get("aaWerStreamingIndex"),
+            lambda x: x["host"]["name"], False, "streaming WER index, lower is better"),
+    "sts": ("stsArenaResults", lambda x: x["name"], lambda x: x.get("elo"),
+            lambda x: x.get("creatorName", ""), True, "arena Elo"),
+}
 
 def cmd_speech(cat):
-    master = load("master")
-    items = master["speech"].get(cat)
-    if not items:
-        print("Categories:", ", ".join(master["speech"].keys())); return
-    field, label, asc, scale, d = SPEECH_METRIC.get(cat, ("elo", "Elo", False, 1, 0))
-    present = [m for m in items if isinstance(m.get(field), (int, float))]
-    present.sort(key=lambda m: m[field], reverse=not asc)
-    rows = present + [m for m in items if m not in present]
-    order = "lower is better" if asc else "higher is better"
-    print(f"== speech.{cat} ({len(items)} models, top 20 by {field}, {order}) ==")
-    print(f"  {label:>8}  {'Model':48} Creator/host")
-    for m in rows[:20]:
-        who = m.get("creatorName") or m.get("hostName") or ""
-        print(f"  {fnum(m.get(field),d,scale):>8}  {m['name'][:48]:48} {who}")
+    speech = load("speech")["speech"]
+    if cat not in SPEECH:
+        print("Categories:", ", ".join(SPEECH)); return
+    key, name, score, who, desc, label = SPEECH[cat]
+    # TTS lists one row per host; the representative row is the model's canonical entry.
+    items = [x for x in speech.get(key, []) if x.get("isRepresentative", True) and score(x) is not None]
+    items.sort(key=score, reverse=desc)
+    print(f"== speech.{cat} ({len(items)} scored models, top 20 by {label}) ==")
+    for x in items[:20]:
+        print(f"  {score(x):>8.4g}  {name(x)[:48]:48} {who(x)}")
 
 def cmd_benchmarks():
     models = load("models")["models"]
@@ -410,18 +508,21 @@ def main():
     if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
         print(__doc__); return
     cmd, args = sys.argv[1], sys.argv[2:]
+    if "--help" in args or "-h" in args:   # flags only, so 'search help' still searches
+        print(__doc__); return
     fn = {"stats": cmd_stats, "benchmarks": cmd_benchmarks, "changelog": cmd_changelog,
           "agents": cmd_agents, "models": cmd_models, "model": cmd_model, "fp": cmd_fp,
           "providers": cmd_providers, "media": cmd_media, "speech": cmd_speech,
-          "search": cmd_search}.get(cmd)
+          "search": cmd_search, "compare": cmd_compare, "cyber": cmd_cyber, "decision": cmd_decision}.get(cmd)
     if not fn:
-        print("Commands: stats models model fp providers agents media speech benchmarks changelog search")
+        print("Commands: stats models model compare fp providers agents media speech benchmarks changelog "
+              "search cyber decision")
         sys.exit(2)
     if cmd in ("model", "search"):
         fn(" ".join(args))              # allow multi-word terms: search gpt 5
     elif cmd in ("media", "speech"):
         fn(args[0] if args else "")
-    elif cmd in ("stats", "benchmarks", "changelog", "agents"):
+    elif cmd in ("stats", "benchmarks", "changelog", "agents", "cyber", "decision"):
         fn()
     else:
         fn(args)
