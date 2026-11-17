@@ -21,6 +21,22 @@ Artificial Analysis requires Python 3.8+ (macOS, Linux, or Windows) and `cryptog
 for fetching data; cached-data queries use only the standard library. SofaScore requires Bun 1.4+.
 Follow each skill's `SKILL.md` for usage.
 
+## Development
+
+This repository is the source of truth. Do not edit an installed copy (for example
+`~/.agents/skills/<skill>`): change the files here, merge, then run `npx skills update`.
+
+Artificial Analysis checks, from `skills/artificial-analysis`:
+
+```bash
+python3 tests/test_classify.py && python3 tests/test_query.py   # offline unit tests
+.venv/bin/python tests/e2e.py   # live: fresh cache, every query documented in SKILL.md
+```
+
+CI runs both on changes to the skill and weekly, because Artificial Analysis changes its data
+schema without notice. Behavioral evals (prompts plus assertions, run on Haiku, Sonnet and
+Opus) are in `skills/artificial-analysis/evals/evals.json`.
+
 ## License
 
 [MIT](LICENSE) covers this repository's code and documentation. Third-party data

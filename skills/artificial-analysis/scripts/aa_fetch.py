@@ -38,7 +38,8 @@ def require_crypto():
     return False
 
 BASE = "https://artificialanalysis.ai"
-CACHE = os.path.expanduser("~/.cache/aa-data")
+# AA_CACHE_DIR isolates tests (a clean cache) from the shared user cache.
+CACHE = os.environ.get("AA_CACHE_DIR") or os.path.expanduser("~/.cache/aa-data")
 UA = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/126 Safari/537.36"}
 
 # Known pages containing datasets
@@ -123,6 +124,10 @@ def classify(obj, page=""):
             return "providers_board"
         # AA publishes several endpoint datasets with the same records.
         # Use distinguishing fields so hash order cannot cause one set to overwrite another.
+        # Nov 2026 schema: `headline` (outputSpeed, TTFT) and `workloads` (TTFT at
+        # 1k/10k/100k input) replaced timescaleData/performanceByPromptType/variance.
+        if "host" in k and "price1mInputTokens" in k and "headline" in k and "workloads" in k:
+            return "providers"
         if "host" in k and "price1mInputTokens" in k and "timescaleData" in k:
             # Full version: includes variance, performanceByPromptType, and contextWindowTokens.
             if "performanceByPromptType" in k and "outputSpeedVariance" in k:
@@ -142,6 +147,23 @@ def classify(obj, page=""):
             if "medianCharactersPerSecond" in v[0]:
                 return "tts_timeseries"
     return None
+
+
+def normalize(obj, alias):
+    """Since Nov 2026 the models and providers datasets carry speed/latency in
+    `headline` instead of `timescaleData`. Rebuild timescaleData from headline so
+    aa_query.py's speed/TTFC columns and --sort paths keep working."""
+    recs = obj.get("models") if alias == "models" and isinstance(obj, dict) else (
+        obj if alias == "providers" else None)
+    for r in recs or []:
+        h = r.get("headline") if isinstance(r, dict) else None
+        if isinstance(h, dict) and not r.get("timescaleData"):
+            r["timescaleData"] = {
+                "medianOutputSpeed": h.get("outputSpeed"),
+                "medianTimeToFirstChunk": h.get("timeToFirstToken"),
+                "medianTimeToFirstAnswerToken": h.get("timeToFirstAnswerToken"),
+            }
+    return obj
 
 
 META = f"{CACHE}/_meta.json"
@@ -191,7 +213,7 @@ def save(obj, alias, hname):
 
 
 def process_page(page, meta):
-    """Return (new_manifest_count, observed_hashes, had_error)."""
+    """Return (new_or_changed_manifest_count, observed_hashes, had_error)."""
     url = BASE + page
     seen = set()
     try:
@@ -211,21 +233,29 @@ def process_page(page, meta):
         hname = os.path.basename(path).replace(".txt", "")
         seen.add(hname)
         jf = f"{CACHE}/{hname}.json"
+        tf = f"{CACHE}/{hname}.txt"
         try:
+            # The manifest path is NOT a content hash: AA republishes new data under the
+            # same /data/<name>.txt. Always download and compare bytes with the raw cache;
+            # a file that merely exists may be weeks out of date.
+            raw = fetch(BASE + path, binary=True)
             cached = False
-            if os.path.exists(jf):
+            if os.path.exists(jf) and os.path.exists(tf):
                 try:
-                    with open(jf, encoding="utf-8") as handle:
-                        obj = json.load(handle)
-                    cached = True
+                    with open(tf, "rb") as handle:
+                        unchanged = handle.read() == raw
+                    if unchanged:
+                        with open(jf, encoding="utf-8") as handle:
+                            obj = json.load(handle)
+                        cached = True
                 except (OSError, ValueError) as e:
-                    print(f"  ! {path} could not read cache ({str(e)[:50]}); downloading again")
+                    print(f"  ! {path} could not read cache ({str(e)[:50]}); decrypting again")
             if not cached:
-                raw = fetch(BASE + path, binary=True)
                 obj = decrypt(raw, key)
             alias = classify(obj, page)
             if alias is None:
                 raise ValueError("Unrecognized data schema; alias was not updated")
+            obj = normalize(obj, alias)
             if cached:
                 write_json(f"{CACHE}/{alias}.json", obj)
             else:
@@ -238,7 +268,7 @@ def process_page(page, meta):
                                            time.localtime(os.path.getmtime(jf))),
                                        "verified_at": now(), "kb": sz}
             found.add(alias)
-            status = "cached" if cached else "decrypted OK"
+            status = "unchanged" if cached else "updated, decrypted OK"
             print(f"  = {path} ({status}, {sz} KB) -> {alias}.json")
         except Exception as e:
             print(f"  ! {path} ERROR: {str(e)[:80]}")
@@ -319,7 +349,7 @@ def run():
     if cmd == "all" and errors == 0:
         meta["last_successful_full_run"] = meta["last_run"]
     save_meta(meta)
-    msg = (f"\nDone. {total} new manifests. Cache: {CACHE}\n"
+    msg = (f"\nDone. {total} new or changed manifests. Cache: {CACHE}\n"
            f"Last successful full scan: {meta.get('last_successful_full_run') or 'unknown'}")
     # Pruning is safe only after a COMPLETE, SUCCESSFUL scan; an incomplete scan
     # could otherwise remove a hash that is still in use.
@@ -365,7 +395,7 @@ def main():
     # Do not delete the lock file: all fetchers must coordinate on the same file.
     with open(f"{CACHE}/.fetch.lock", "a+") as lock:
         if not try_lock(lock):
-            # Concurrent agents want the same refresh; wait, then rerun (cached hashes are cheap).
+            # Concurrent agents want the same refresh; wait, then rerun (unchanged files are only re-downloaded, not decrypted).
             print("Another aa_fetch process is updating this cache; waiting...", file=sys.stderr)
             while not try_lock(lock):
                 time.sleep(1)
