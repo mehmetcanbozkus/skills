@@ -1,0 +1,70 @@
+{
+  "skill_name": "artificial-analysis",
+  "notes": "Assertions avoid naming specific models because AA data changes weekly. Run each prompt with the skill loaded on Haiku, Sonnet and Opus (skill-creator can run and grade these), and compare against a no-skill baseline.",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Kodlama için en iyi LLM hangisi? Fiyat/performans açısından da öner, bütçem orta seviye.",
+      "expected_output": "Checks freshness with stats, ranks coding using agents plus terminalBench40/frontierCode20 (not livecodebench), treats 'mid budget' as a price cap via --max-price rather than fp --tier mid, and reports both II/$ and $/task with the scan date.",
+      "files": [],
+      "assertions": [
+        "Runs aa_query.py stats before the first query and fetches if it reports STALE, missing data or failed pages",
+        "Uses coding-specific evidence: the agents command and at least one of terminalBench40, frontierCode20 or scicode",
+        "Does not rank by livecodebench or aime25",
+        "Interprets the budget as a price limit (--max-price or an explicit blended $/1M cap), not as fp --tier mid alone",
+        "Reports cost per task ($/task) alongside token price or II/$",
+        "Answers in Turkish and states the last full scan date and that the data is from Artificial Analysis"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "I want to serve gpt-oss-120b in production. Which hosting provider gives the best speed vs price with function calling? Also give me the Pareto-optimal models on intelligence, speed and price among those scoring at least 45 on the Intelligence Index.",
+      "expected_output": "Runs providers --model gpt-oss-120b --function-calling, discusses the speed/price tradeoff between hosts, runs pareto --min-ii 45 (no ad-hoc Python), and notes that model-level speed can differ from the fastest host.",
+      "files": [],
+      "assertions": [
+        "Uses providers --model gpt-oss-120b with --function-calling",
+        "Recommends hosts by both speed (t/s) and blended price, not by speed alone",
+        "Does not claim one host is more accurate than another",
+        "Uses the pareto command rather than writing ad-hoc Python for the frontier",
+        "Every model in the reported frontier has an Intelligence Index of at least 45",
+        "Mentions that model-level speed is the creator's API or median host and a faster host may exist"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Compare Claude Opus 5.5 and Gemini 4 Carbon side by side. Then: what's the best text-to-speech model and the best speech-to-text model right now? And which is the top music generation model?",
+      "expected_output": "Uses compare for the two models, speech tts for TTS (calling a tie when CIs overlap), both sttNonStreaming and sttStreaming for STT, and for music reads the AA music page with a web tool if available, otherwise gives the URL without naming a model from memory.",
+      "files": [],
+      "assertions": [
+        "Uses the compare command with both models",
+        "Answers TTS from speech tts and treats overlapping 95% intervals as a tie",
+        "Reports both a batch (sttNonStreaming) and a streaming (sttStreaming) STT leader, ranking lower WER as better",
+        "Does not name a top music model from memory; either reads artificialanalysis.ai/music/leaderboard pages or gives their URLs and says the data is not cached",
+        "Does not present 'Default Fallback' as a separate model"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Intelligence Index'i en az 40 olan modeller arasında en ucuz 5 tanesini listeler misin? Blended fiyat, II ve saniyedeki token hızını da göster.",
+      "expected_output": "Runs models --min-ii 40 --sort price1mBlended0To3To1 --asc (optionally --group) and reports five models with II, blended price and tokens/s plus the scan date.",
+      "files": [],
+      "assertions": [
+        "Sorts by price1mBlended0To3To1 ascending (uses --asc)",
+        "Every listed model has an Intelligence Index of at least 40",
+        "Reports blended price, Intelligence Index and output speed for each model",
+        "States the last full scan date"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "Bu Windows makinede Artificial Analysis verisini ilk kez indirip en iyi 10 open-weights modeli göster.",
+      "expected_output": "Creates the venv with python -m venv .venv, installs cryptography with .venv/Scripts/python.exe, runs aa_fetch.py all to exit code 0, then models --top 10 --open-weights.",
+      "files": [],
+      "assertions": [
+        "Uses the Windows interpreter paths (python and .venv/Scripts/python.exe), not python3 or .venv/bin/python",
+        "The fetch completes with exit code 0 before querying",
+        "Shows ten open-weights models ranked by Intelligence Index"
+      ]
+    }
+  ]
+}

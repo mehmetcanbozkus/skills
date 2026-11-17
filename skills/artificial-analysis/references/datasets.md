@@ -33,8 +33,15 @@ Data structure notes from that inspection:
   ids match `providers.json`, so `aa_query.py providers` merges both by id.
 - `master.json → codingAgents[]` carries `indexScore` (equal to the weight-summed
   `evals[].mean.reward`, weights summing to 1) and `mean.costUsd` per task.
-- Endpoint variants: `providers` (29 fields, full version — use this), `providers_tasks`
+- Endpoint variants: `providers` (27 fields, full version — use this), `providers_tasks`
   (8 fields, adds `intelligenceIndexTimePerTask`), and `providers_index` (6 fields).
+- **Nov 2026 speed schema:** `models` and `providers` records carry `headline`
+  (`outputSpeed`, `timeToFirstToken`, `timeToFirstAnswerToken`), `workloads.{1k,10k,100k}.timeToFirstToken`
+  and `multiTurn.timeToFirstToken`. `timescaleData`, `performanceByPromptType`, and the
+  `*Variance` p05–p95 fields are gone. `aa_fetch.normalize()` rebuilds `timescaleData` from
+  `headline` so existing `--sort timescaleData.*` paths keep working; variance is not available.
+  `providers` now also has `intelligenceIndexTimePerTask`, and it can list a model (with $/task)
+  before `models.json` gives it an Intelligence Index.
 - Media Elo: `media_image.json`/`media_video.json` → `media.<category>[]` with `elo`,
   `ciDelta`, `price` ($/1k images or $/min of video), `creator`; `imageLeaderboards`/`videoLeaderboards` hold the top-10
   history per category.
@@ -55,8 +62,11 @@ speech` had `elo` (TTS), `werIndex` and `timeToFinalTranscriptSeconds` (STT), an
 
 ## Fetch behavior (`aa_fetch.py all`)
 
-- Downloads new hashes and updates their aliases. Files are written to temporary files
-  and replaced atomically. A second fetch targeting the same cache waits for the first (`fcntl` lock).
+- Downloads every manifest on each run and compares its bytes with the raw cache
+  (`<name>.txt`); new or changed files are decrypted and their aliases updated. The
+  `/data/<name>.txt` path is **not** a content hash: AA republishes new data under the
+  same name, so an existing file must never be trusted without this comparison. Files are
+  written to temporary files and replaced atomically. A second fetch targeting the same cache waits for the first (`fcntl` lock).
 - Treats an unrecognized structure or a missing expected dataset as an error. An old
   alias already on disk does not count as a successful refresh.
 - **Prunes** obsolete raw files only after a **complete, successful** scan. If any page
@@ -68,8 +78,11 @@ speech` had `elo` (TTS), `werIndex` and `timeToFinalTranscriptSeconds` (STT), an
   heuristic, not a schema guarantee; recheck raw values if scales change or mix.
 - Retries transient network failures up to three attempts. A `KNOWN_PAGES` entry
   returning no manifests is an error because these pages were verified to contain them.
-- When a hash is already cached, its alias is regenerated from the raw cache, repairing
-  stale or corrupt aliases without another download.
+- When a downloaded manifest is byte-identical to the raw cache, its alias is regenerated
+  from the cached JSON, repairing stale or corrupt aliases without decrypting again.
+- `AA_CACHE_DIR` overrides `~/.cache/aa-data` for both scripts. `tests/e2e.py` uses it to
+  test against a fresh cache: a cache written by another fetcher version can hide schema
+  breakage (this hid the November 2026 `headline` rename).
 
 ## Inspecting a new page or section
 
