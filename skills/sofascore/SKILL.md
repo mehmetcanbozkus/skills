@@ -1,127 +1,76 @@
 ---
 name: sofascore
-description: >-
-  Fetch and analyze SofaScore match and player data. Use for SofaScore links,
-  current scores, fixtures, statistics, or match predictions requiring live
-  sports data; not general sports rules or historical trivia.
+description: Fetches live scores, fixtures, lineups, injuries, match and player statistics, standings and betting odds from SofaScore for football, basketball, tennis and other sports. Use when the user shares a sofascore.com link, asks about a current, recent or upcoming match, asks how a team or player is performing, or wants a match preview or prediction, even if they never mention SofaScore. Not for sports rules or historical trivia.
 ---
 
-# SofaScore API
+# SofaScore
 
-Unofficial, undocumented JSON API behind sofascore.com. Endpoints can change
-without notice. Base URL:
-
-```
-https://www.sofascore.com/api/v1
-```
-
-## Fetching: always use the bundled Bun client
-
-Run `scripts/fetch.ts` with Bun 1.4+ for every SofaScore API request. Do not
-replace it with curl, WebFetch, browser automation, or a handwritten fetch.
-The client uses stable Bun and Web-standard APIs only, sends a previously
-verified request identity, applies a 15-second timeout, and adds a fresh
-cache-buster. It restricts requests to the SofaScore API origin and path;
-redirects are reported as errors.
-
-Run from this skill directory (or set the command's working directory to it):
+Run `scripts/fetch.ts` with [Bun](https://bun.sh) from the folder containing this file.
+Use it for every request, because SofaScore answers curl and Node.js with 403.
 
 ```bash
-bun scripts/fetch.ts /event/16707706
-bun scripts/fetch.ts /event/16707706 /event/16707706/lineups /event/16707706/statistics
+bun scripts/fetch.ts event/16483937
+bun scripts/fetch.ts event/16483937/incidents event/16483937/statistics
+bun scripts/fetch.ts --limit 20 sport/football/events/live
+bun scripts/fetch.ts 'search/all?q=galatasaray'
 ```
 
-Pass the focused set of independent endpoints needed for the answer in one
-invocation so the client fetches them concurrently. Avoid repeated broad
-bursts. A single endpoint prints its raw JSON. Multiple endpoints print an
-object keyed by endpoint. HTTP and network failures are returned as
-`{ "error": { "status", "message" } }` and set a non-zero exit code. Do not
-retry 404s. If a request returns 403, stop retrying and report the transport
-block instead of switching to a browser.
+- Write endpoints without a leading slash. Git Bash on Windows turns `/event/1` into a
+  file path. Quote endpoints that contain `?`.
+- Pass every endpoint you need in one call. They load in parallel and the output is keyed
+  by endpoint.
+- `--limit N` shortens every list in the call to N items. Use it for live and past matches.
+  Do not cut the output with `head`, which silently drops the away team or whole endpoints.
+- The output is compacted. Times carry the machine's UTC offset, odds are decimal, past
+  matches come newest first and player statistics equal to 0 are left out. `--raw` prints
+  the original response when a field you need is missing.
+- A 404 means SofaScore has no such data for this match, so continue without it. On a 403
+  stop and tell the user. Do not retry or switch to a browser.
 
-## Finding IDs
+## Find the ID
 
-Everything hangs off numeric IDs. Get them in this order:
+- **Link with `#id:16483937`**: that number is the event ID.
+- **Link without it**: the last path segment is a match code, for example `llbsPPc`.
+  `event/llbsPPc/h2h/events` lists every match between the two teams. Pick by date.
+- **Name**: `search/all?q=...`. Check sport, country and gender, since women's, youth and
+  same-name teams appear too.
+- **A team's matches**: `team/{t}/events/next/0` and `team/{t}/events/last/0`.
+- **A league on one day**: `unique-tournament/{ut}/scheduled-events/2026-12-19`.
+- **Season**: every match row has `season`. Otherwise use `unique-tournament/{ut}/seasons`,
+  newest first.
 
-- **From a sofascore.com URL**: the event id is after `#id:` in match URLs
-  (`...morocco-france/GObsDVb#id:12813016` → event 12813016).
-- **Search**: `bun scripts/fetch.ts '/search/all?q=messi'` returns players,
-  teams, managers, and tournaments with ids, ranked by relevance. Quote paths
-  containing a query string so the shell does not interpret `?` or `&`.
-- **From other responses**: team/player/tournament objects embed their ids;
-  `/team/{id}/events/next/0` is the fastest way to get an upcoming match's
-  event id.
-- **Tournament + season**: `/unique-tournament/{id}/seasons` lists season ids
-  (e.g. football World Cup = unique-tournament 16; its 2026 season = 58210).
+Common `{ut}` values: Süper Lig 52, Türkiye Kupası 96, Champions League 7, Europa League 679,
+Conference League 17015, Premier League 17, LaLiga 8, Serie A 23, Bundesliga 35, Ligue 1 34,
+World Cup 16, EURO 1, Nations League 10783, NBA 132, EuroLeague 138.
 
-The full endpoint catalog with field notes lives in
-[references/endpoints.md](references/endpoints.md) — read it before using an
-endpoint not shown below.
+## Choose the endpoints
 
-## Core workflows
+| Question | Endpoints |
+|---|---|
+| Score, scorers, cards | `event/{e}`, `event/{e}/incidents` |
+| How is the match going? | the two above, `event/{e}/statistics` |
+| Preview or prediction | `event/{e}`, then `lineups`, `odds/1/all`, `pregame-form`, `team-streaks` and `h2h` under `event/{e}/`. In a separate call with `--limit 5`, both teams' `events/last/0` |
+| Match review | `event/{e}`, then `incidents`, `statistics` and `best-players/summary` under `event/{e}/` |
+| Player form | `player/{p}/events/last/0`, `player/{p}/unique-tournament/{ut}/season/{s}/statistics/overall` |
+| League table | `unique-tournament/{ut}/season/{s}/standings/total` |
+| Top scorers | `unique-tournament/{ut}/season/{s}/statistics?limit=10&order=-goals&accumulation=total&fields=goals,assists,expectedGoals` |
+| Squad, ages, market values | `team/{t}/players` |
 
-### Live match check
+Do not guess other endpoints. Read [references/endpoints.md](references/endpoints.md), which
+covers other leaderboards, transfers, cup brackets, shot maps and other sports.
 
-1. `/event/{id}` → `status.type` (`notstarted` / `inprogress` / `finished`),
-   score, period, venue, referee. A finished event can have `status.code: 100`
-   and `status.description: "Ended"`; do not confuse the description with the type.
-2. `/event/{id}/incidents` → goals (scorer, assist, minute), cards,
-   subs, VAR, missed/scored penalties, shootout kicks.
-3. `/event/{id}/statistics` → xG, possession, shots, big chances, duels
-   per period. The `period: "ALL"` group is the running total.
+## Read the data correctly
 
-Read the raw fields yourself. Treat placeholders such as `addedTime: 999` as
-API sentinel values, not literal minutes. Use raw Unix timestamps and numeric
-ids when precision matters, then convert timestamps yourself.
-
-### Pre-match analysis
-
-Fetch in parallel (independent calls, one message):
-
-- `/event/{id}/h2h` — head-to-head win/draw counts, incl. manager duel
-- `/event/{id}/odds/1/all` — 1X2, over/under, BTTS (initial → current)
-- `/event/{id}/lineups` — formations + XIs; **check `confirmed`**: `false`
-  means predicted lineups, say so explicitly
-
-For season form and competition context, select the relevant team statistics,
-standings, cup tree, or player leaderboards from the
-[endpoint catalog](references/endpoints.md).
-
-Tournament team-stat endpoints can 404 for qualifiers, playoffs, or partially
-covered seasons. Treat that as unavailable data and fall back to recent event
-statistics rather than retrying.
-
-`/event/{id}/pregame-form` and `/event/{id}/missing-players` frequently 404,
-especially for national teams. Don't retry. First inspect `home.missingPlayers`
-and `away.missingPlayers` embedded in `/lineups`; if absent, compare the
-predicted lineup with previous XIs and check `/comments` plus prior-match
-incidents.
-
-### Turning odds into probabilities
-
-Odds come as fractional strings (`"7/10"`). Implied probability =
-`den / (num + den)` (7/10 → 10/17 ≈ 58.8%). The three 1X2 probabilities sum
-to >100% (bookmaker margin): **normalize** by dividing each by the sum.
-Report normalized numbers ("the market implies ~56% for the home team"), and note drift
-between `initial` and `current` values — a lengthening price means the
-market is losing faith. Remember 1X2 covers 90 minutes only; in knockout
-football, check the tie format, aggregate score, and competition rules before
-estimating advancement. A 90-minute draw does not always lead to extra time.
-See [the analysis playbook](references/analysis-playbook.md) for the assumptions.
-
-## Detailed analysis
-
-Read [references/analysis-playbook.md](references/analysis-playbook.md) for
-predictions, post-match analysis, or player comparisons. It covers evidence,
-uncertainty, and knockout arithmetic. Select supporting shotmaps, momentum,
-positions, or player statistics from [references/endpoints.md](references/endpoints.md)
-as the question requires; a score check does not need these extra calls.
-
-## Presentation defaults
-
-- Lead with the answer (score/status/prediction), then evidence.
-- Use a compact table for stat comparisons; keep commentary in prose.
-- Match the user's language and register — casual question, casual answer.
-- Always timestamp-convert to the user's timezone and say which one you used.
-- When lineups are predicted, odds are drifting, or an endpoint 404'd, say
-  so — don't present soft data as confirmed fact.
+- `confirmed: false` in `lineups` marks a predicted lineup. `startingLines` groups the
+  starters from goalkeeper to attack, each line from right to left. `position` is only the
+  player's usual role. Injuries and suspensions are in `missingPlayers`.
+- `probability` is the bookmaker's estimate with the margin removed. Use it as the baseline
+  for predictions. Ignore an `opening` price that contradicts the neighboring lines, since
+  SofaScore sometimes mixes lines up.
+- In a `varDecision`, `confirmed: false` means VAR changed the referee's decision. Then
+  `goalAwarded` is a disallowed goal, `goalNotAwarded` a goal that counts,
+  `penaltyNotAwarded` a penalty and `cardUpgrade` an upgraded card. `event/{e}/comments`
+  gives the reason.
+- A negative `goalsPrevented` means the goalkeeper conceded more than the shots on target
+  were worth.
+- `isHome` on an own goal marks the team that gets the goal, not the scorer's team.

@@ -1,0 +1,60 @@
+{
+  "skill_name": "sofascore",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "galatasarayın bir sonraki maçı saat kaçta? muhtemel 11 nasıl, sakat var mı, sence kim kazanır",
+      "expected_output": "Finds the next match through team/3061/events/next/0, reads lineups, odds and form, and answers in Turkish with the kickoff in the user's time zone, the lineup status, the missing players and a probability based on the market.",
+      "files": [],
+      "assertions": [
+        "Every fetch.ts call uses endpoints without a leading slash and none fails because of a rewritten path",
+        "Says whether the lineup is predicted or confirmed, matching the confirmed field",
+        "Places the starters in the lines given by startingLines, not by the position field",
+        "Names the players in missingPlayers with their reasons, or says none are listed",
+        "Win probabilities match the probability values of the Full time market"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "https://www.sofascore.com/football/match/eyupspor-galatasaray/llbsPPc 12 Aralık 2026'daki bu maçta goller kimden geldi, iptal edilen gol var mıydı, skor maçın hakkı mıydı?",
+      "expected_output": "Resolves the match code through event/llbsPPc/h2h/events to event 16483937 and explains the 0-4 result with scorers, the disallowed goal and the chance quality.",
+      "files": [],
+      "assertions": [
+        "Resolves the link to event 16483937",
+        "Lists Batrakov 17', Elmalı 32', Sara 34' and Nhaga 83' as scorers",
+        "Reports that Deniz Gül's goal in the 78th minute was disallowed by VAR for offside",
+        "Compares xG of 0.04 and 2.06 with the score when judging whether it was deserved",
+        "Does not claim that the goalkeeper's negative goalsPrevented kept the score down"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Osimhen 26/27 sezonunda Süper Lig'de nasıl oynadı? xG'sine göre bitiriciliği iyi mi, son 5 maçındaki reytingleri neler?",
+      "expected_output": "Finds player 822471, reads the Süper Lig 26/27 statistics and the last five matches, and compares goals with xG while noting the sample size.",
+      "files": [],
+      "assertions": [
+        "Goals, xG and minutes match player/822471/unique-tournament/52/season/98080/statistics/overall",
+        "Lists five matches with date, opponent and rating, newest first",
+        "Says that the sample is small or that variance affects the goals minus xG gap",
+        "Gives the date of the last match instead of implying that the data is current"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "which big football matches are live right now and what are the scores?",
+      "expected_output": "Uses sport/football/events/live with --limit and lists the biggest competitions with score and minute.",
+      "files": [],
+      "assertions": [
+        "Uses --limit instead of printing every live match",
+        "Scores and minutes match the fetched output"
+      ]
+    }
+  ],
+  "routing": [
+    { "prompt": "Fener maçı kaç kaç?", "should_trigger": true },
+    { "prompt": "What are the odds on Arsenal winning this weekend?", "should_trigger": true },
+    { "prompt": "Alperen Şengün dün kaç sayı attı?", "should_trigger": true },
+    { "prompt": "Ofsaytta pasif oyuncu ne demek?", "should_trigger": false },
+    { "prompt": "1998 Dünya Kupası finalini kim kazandı?", "should_trigger": false }
+  ]
+}

@@ -4,8 +4,8 @@ Reusable agent skills, installable with the [Skills CLI](https://github.com/verc
 
 - [artificial-analysis](skills/artificial-analysis/SKILL.md): model benchmarks, pricing,
   speed, provider endpoints, and media/speech rankings from Artificial Analysis.
-- [sofascore](skills/sofascore/SKILL.md): match scores, statistics, lineups, and odds
-  through the unofficial SofaScore API.
+- [sofascore](skills/sofascore/SKILL.md): live scores, fixtures, lineups, statistics, and
+  odds through the unofficial SofaScore API.
 
 ## Install
 
@@ -18,7 +18,7 @@ Add `--agent codex` to target Codex or `--global` for a user-level installation.
 Private repository access requires Git, GitHub CLI, or SSH authentication.
 
 Artificial Analysis requires Python 3.8+ (macOS, Linux, or Windows) and `cryptography`
-for fetching data; cached-data queries use only the standard library. SofaScore requires Bun 1.4+.
+for fetching data; cached-data queries use only the standard library. SofaScore requires Bun.
 Follow each skill's `SKILL.md` for usage.
 
 ## Development
@@ -36,6 +36,14 @@ python3 tests/test_classify.py && python3 tests/test_query.py   # offline unit t
 CI runs both on changes to the skill and weekly, because Artificial Analysis changes its data
 schema without notice. Behavioral evals (prompts plus assertions, run on Haiku, Sonnet and
 Opus) are in `skills/artificial-analysis/evals/evals.json`.
+
+SofaScore check, from `skills/sofascore`:
+
+```bash
+bun tests/e2e.ts   # live: every endpoint listed in references/endpoints.md
+```
+
+Behavioral evals are in `skills/sofascore/evals/evals.json`.
 
 ## License
 
