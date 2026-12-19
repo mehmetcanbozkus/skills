@@ -1,113 +1,118 @@
-# SofaScore API endpoint catalog
+# SofaScore endpoints
 
-Base: `https://www.sofascore.com/api/v1`. All endpoints GET, JSON.
-Endpoint coverage was verified against football data in July 2026. Event,
-lineups, statistics, search, upcoming fixtures, odds, and incidents were
-rechecked on 21 September 2026. This is an
-unofficial, undocumented API, so behavior can change without notice. Most
-event-level endpoints also work for basketball, tennis, and other sports.
+SofaScore does not document or guarantee this API. Run `bun tests/e2e.ts` from the skill
+folder to find endpoints that stopped working.
+
+`{e}` event, `{code}` match code (`customId`), `{t}` team, `{p}` player, `{ut}` unique
+tournament, `{s}` season, `{date}` as YYYY-MM-DD.
 
 ## Contents
 
-- [Event endpoints](#event-endpoints)
-- [Team endpoints](#team-endpoints)
-- [Player endpoints](#player-endpoints)
-- [Tournament & season endpoints](#tournament--season-endpoints)
-- [Search & rankings](#search--rankings)
-- [Known quirks](#known-quirks)
+- [Events](#events)
+- [Teams](#teams)
+- [Players](#players)
+- [Leagues and cups](#leagues-and-cups)
+- [Days, search and rankings](#days-search-and-rankings)
+- [Other sports](#other-sports)
 
-## Event endpoints
+## Events
 
-`{e}` = numeric event id.
-
-| Endpoint | Returns |
-|---|---|
-| `/event/{e}` | Full event: `status` (`code` 0 = not started, 6/7 = live halves, 31 = halftime, 100 = ended), `homeScore`/`awayScore` (with `period1`, `period2`, `normaltime`, `extra1/2`, `penalties`), teams (ids, names, country), `startTimestamp` (unix, UTC), venue, referee, round info, `winnerCode` |
-| `/event/{e}/incidents` | Incidents, often newest first; do not assume chronological array order. Includes `goal` (scorer, assist, running score), `card` (yellow/red/yellowRed + reason), `substitution` (playerIn/Out, `injury` flag), `penaltyShootout`, `varDecision`, `injuryTime` per period, and missed penalties (`inGamePenalty` with `incidentClass: "missed"`). Use period, time, added time, and any explicit sequence fields to reconstruct order; minute alone may not distinguish events. |
-| `/event/{e}/statistics` | Grouped team stats, per `period` (`ALL`, `1ST`, `2ND`): possession, `expectedGoals`, shots on/off/blocked/inside/outside box, big chances created/missed, passes + accuracy, final third entries, crosses, long balls, ground/aerial duels, dribbles, tackles + won %, interceptions, recoveries, clearances, GK saves, `goalsPrevented`, penalty saves |
-| `/event/{e}/lineups` | `confirmed` bool (false = predicted!), per team: `formation` string, players with position/jersey/`substitute` flag, live `statistics` incl. `rating` once playing, `missingPlayers` sometimes embedded |
-| `/event/{e}/odds/1/all` | All betting markets from default provider: `fullTime` 1X2, over/under lines, BTTS, next goal, correct score...; each choice has `initialFractionalValue` and `fractionalValue` (current), `change` direction |
-| `/event/{e}/h2h` | `teamDuel` {homeWins, awayWins, draws} and `managerDuel` — note: covers SofaScore's recorded meetings, not full historical record |
-| `/event/{e}/graph` | Attack momentum: `{minute, value}` points, positive = home pressure, negative = away |
-| `/event/{e}/shotmap` | Every shot: player, `time` + added time, `shotType` (goal/save/miss/block/post), `situation` (assisted/corner/set-piece/fast-break/penalty), `bodyPart`, `xg`, `xgot`, `playerCoordinates` (x/y, attacking left→right, 0-100), `goalMouthCoordinates`, GK |
-| `/event/{e}/best-players` | `bestHomeTeamPlayer`, `bestAwayTeamPlayer`, rated leaderboard |
-| `/event/{e}/average-positions` | Per player: `averageX`, `averageY`, `pointsCount` (touches); plus substitution list |
-| `/event/{e}/comments` | Minute-by-minute text commentary (`text`, `type`, `time`, player refs) — richest source for narrative detail and late-breaking absences |
-| `/event/{e}/managers` | Both managers (name, id) |
-| `/event/{e}/votes` | Fan pre-match poll: 1X2 vote counts, BTTS, first-to-score |
-| `/event/{e}/pregame-form` | Last-5 form + avg rating — **often 404 for national teams** |
-| `/event/{e}/missing-players` | Injuries/suspensions — **often 404**, especially international matches |
-
-## Team endpoints
-
-`{t}` = team id.
+Available before kickoff:
 
 | Endpoint | Returns |
 |---|---|
-| `/team/{t}` | Team profile, manager, venue, colors |
-| `/team/{t}/events/next/0` | Upcoming fixtures page 0 (nearest first). Best way to get an upcoming event id |
-| `/team/{t}/events/last/0` | Past fixtures — **caveat:** page 0 can lag weeks behind during a live tournament and response order is not guaranteed; sort by `startTimestamp` descending and cross-check cuptrees/standings for current-tournament results |
-| `/team/{t}/unique-tournament/{ut}/season/{s}/statistics/overall` | Tournament aggregates: goals, assists, xG-adjacent shot counts, possession avg, pass accuracy (overall + opposition half), duels, tackles, clean sheets, cards, avg rating, km covered. May 404 for qualifiers, playoffs, or partially covered seasons; fall back to recent event statistics |
-| `/team/{t}/players` | Squad list with player ids |
+| `event/{e}` | Status, score by period, kickoff, venue, referee. `winnerCode` is 1 home, 2 away, 3 draw |
+| `event/{e}/lineups` | `confirmed`, formation, `startingLines`, players, `missingPlayers` with reason and expected return. Player ratings and statistics once playing |
+| `event/{e}/odds/1/all` | Full time, double chance, both teams to score, goal totals by `line`, handicap. Also has the final prices after the match, with `won` on the winning choice |
+| `event/{e}/pregame-form` | Last five results, league position, points and average rating of both teams |
+| `event/{e}/team-streaks` | Current streaks, overall and head to head |
+| `event/{e}/h2h` | Win and draw counts of the teams and of the managers, limited to matches SofaScore covers |
+| `event/{code}/h2h/events` | Every match between the two teams, including future ones |
+| `event/{e}/votes` | User poll counts |
 
-## Player endpoints
-
-`{p}` = player id.
-
-| Endpoint | Returns |
-|---|---|
-| `/player/{p}` | Profile: position, age, team, market value |
-| `/player/{p}/unique-tournament/{ut}/season/{s}/statistics/overall` | Full stat line: apps/starts/minutes, rating, goals + `expectedGoals`, assists + `expectedAssists`, key passes, big chances created, shots on/off, conversion %, dribbles + success %, duels, passes + accuracy, fouls suffered, offsides, free kick goals, inside/outside box goals, touches, km covered |
-| `/player/{p}/unique-tournament/{ut}/season/{s}/heatmap/overall` | `points` array {x, y, count}, pitch normalized 0-100 |
-| `/player/{p}/events/last/0` | Recent matches with the player's per-match rating |
-
-## Tournament & season endpoints
-
-`{ut}` = unique-tournament id, `{s}` = season id.
+Available once the match starts. Smaller leagues lack some of these:
 
 | Endpoint | Returns |
 |---|---|
-| `/unique-tournament/{ut}/seasons` | All seasons with ids (newest first) |
-| `/unique-tournament/{ut}/season/{s}/cuptrees` | Full knockout bracket: rounds, matchups, `homeTeamScore`/`awayTeamScore` incl. penalty notation `"0 (4)"`, event ids, timestamps — the single best source for "who plays whom next" |
-| `/unique-tournament/{ut}/season/{s}/standings/total` | Group/league tables: position, W/D/L, GF/GA, points |
-| `/unique-tournament/{ut}/season/{s}/top-players/overall` | Leaders by rating, goals, assists etc. across the tournament |
-| `/unique-tournament/{ut}/season/{s}/top-teams/overall` | Team leaderboards |
-| `/unique-tournament/{ut}/season/{s}/events/round/{n}` | All events of a round |
+| `event/{e}/incidents` | Newest first: goals with assist and running score, cards, substitutions, VAR, missed penalties, shootout kicks |
+| `event/{e}/statistics` | Team statistics for `ALL`, `1ST` and `2ND`: xG, possession, shots, big chances, passes, duels, sprints |
+| `event/{e}/shotmap` | Every shot with xG, xGOT, body part and situation. For both teams `x` is the distance from the goal under attack (0 is the goal line), `y` runs across the pitch, both 0-100 |
+| `event/{e}/graph` | Pressure per minute from -100 to 100, positive for the home team |
+| `event/{e}/average-positions` | Average position and touches per player. `x` runs from the player's own goal (0) to the opponent's (100) |
+| `event/{e}/comments` | Minute-by-minute text, newest first. Best source for injuries and VAR details |
+| `event/{e}/best-players/summary` | Player of the match and the top rated players, after the match |
+| `event/{e}/player/{p}/statistics` | One player's match statistics. 404 if they did not play |
+| `event/{e}/player/{p}/heatmap` | One player's touch coordinates |
 
-## Search & rankings
+## Teams
 
 | Endpoint | Returns |
 |---|---|
-| `/search/all?q={query}` | Mixed entities (player/team/manager/referee/tournament) with ids, relevance-ranked |
-| `/rankings/type/2` | SofaScore's own national-team football ranking (points) — not the official FIFA list, but tracks it closely |
+| `team/{t}` | Manager, stadium, league, recent form |
+| `team/{t}/events/next/0` | Upcoming matches, nearest first |
+| `team/{t}/events/last/0` | Last 30 matches. Page 1 has older ones |
+| `team/{t}/players` | Squad with age, height, contract and market value |
+| `team/{t}/transfers` | Transfers in and out with fees |
+| `team/{t}/unique-tournament/{ut}/season/{s}/statistics/overall` | Season totals. `Against` fields describe the opponents |
+| `team/{t}/unique-tournament/{ut}/season/{s}/top-players/overall` | Squad leaders per statistic. Use `--limit 3` |
+| `team/{t}/unique-tournament/{ut}/season/{s}/goal-distributions` | Goals for and against per 15 minutes, home and away |
 
-## Handy IDs (football)
+## Players
 
-- World Cup: unique-tournament **16** (2026 season **58210**, 2022 **41087**)
-- Euro: 1, Champions League: 7, Premier League: 17, La Liga: 8,
-  Süper Lig: 52 (verify via `/search` when in doubt)
-- National teams seen in the wild: Argentina 4819, Spain 4698, England 4713,
-  Belgium 4717, Switzerland 4699, Norway 4475
-- Messi player id: 12994
+| Endpoint | Returns |
+|---|---|
+| `player/{p}` | Team, position, age, contract, market value |
+| `player/{p}/events/last/0` | Matches they played in. `player` holds rating, minutes, goals, assists and cards |
+| `player/{p}/statistics/seasons` | Competitions and seasons that have data |
+| `player/{p}/unique-tournament/{ut}/season/{s}/statistics/overall` | Season statistics including xG, xA, shots, duels and distance |
+| `player/{p}/unique-tournament/{ut}/season/{s}/heatmap/overall` | Season touch map. Large, use `--limit` |
+| `player/{p}/transfer-history` | Transfers with fees |
+| `player/{p}/national-team-statistics` | Caps and goals |
 
-## Known quirks
+## Leagues and cups
 
-- **Transport**: use the bundled Bun 1.4 client in `scripts/fetch.ts`. Its
-  standard `fetch` + `ChatGPT-User/1.0` request profile was live-verified on
-  26 August 2026 in this environment; this is an observed compatibility
-  detail, not guaranteed API support. Chrome-spoofed and legacy `OpenAI File
-  Downloader` profiles returned 403 in the same environment. Keep concurrent
-  batches focused. If the bundled client gets 403, stop retrying, report it,
-  and don't pivot to browser scraping.
-- **Live cache**: the bundled client adds a timestamp query parameter to every
-  request. Do not reuse saved output for a live score.
-- **`events/last/0` ordering and staleness**: do not assume response order;
-  sort by `startTimestamp` descending. During live tournaments recent matches
-  may also be missing, so prefer cuptrees/standings for current-competition
-  results.
-- **Placeholder values**: added time can be `999` in period marker incidents.
-  Do not read it literally. Convert raw Unix timestamps yourself and sanity-
-  check team ids when names are ambiguous.
-- **`statistics` period bug while live**: during the first half, `ALL` and
-  `1ST` are identical — not an error.
-- **Timestamps** are unix UTC seconds; convert and state the timezone.
+| Endpoint | Returns |
+|---|---|
+| `unique-tournament/{ut}/seasons` | Seasons, newest first |
+| `unique-tournament/{ut}/scheduled-events/{date}` | Matches on a day |
+| `unique-tournament/{ut}/season/{s}/events/round/{n}` | Matches of a round |
+| `unique-tournament/{ut}/season/{s}/events/next/0` | Upcoming matches |
+| `unique-tournament/{ut}/season/{s}/events/last/0` | Latest results |
+| `unique-tournament/{ut}/season/{s}/standings/total` | Table or groups. Also `standings/home` and `standings/away` |
+| `unique-tournament/{ut}/season/{s}/statistics?limit=10&order=-goals&accumulation=total&fields=goals,assists,expectedGoals,appearances` | Player leaderboard, see below |
+| `unique-tournament/{ut}/season/{s}/top-teams/overall` | Team rankings per statistic. Use `--limit 3` |
+| `unique-tournament/{ut}/season/{s}/team-of-the-week/rounds` | Rounds. Pass an `id` to `team-of-the-week/{id}` for the lineup |
+
+Cups only: `unique-tournament/{ut}/season/{s}/cuptrees` returns the bracket. A score such as
+`1 (4)` has the shootout result in parentheses.
+
+Leaderboard parameters: `order=-field` sorts descending. `accumulation` is `total` or `per90`.
+Optional `filters=position.in.G` (also `D`, `M`, `F`) or `filters=team.in.{t}`. Use the field
+names of the player season statistics, such as `rating`, `expectedAssists`, `keyPasses`,
+`tackles`, `saves`, `minutesPlayed`.
+
+## Days, search and rankings
+
+| Endpoint | Returns |
+|---|---|
+| `sport/football/events/live` | Live matches, biggest competitions first. Use `--limit` |
+| `sport/football/scheduled-tournaments/{date}/page/1` | Competitions with matches that day, biggest first. Then ask each one for its `scheduled-events` |
+| `category/46/scheduled-events/{date}` | Every match in a country, here Turkey. `sport/football/categories` lists the IDs |
+| `search/all?q=messi` | Players, teams, managers and competitions |
+| `rankings/type/2` | National teams |
+
+Other `rankings/type` values: 1 UEFA countries, 9 UEFA clubs, 5 ATP, 6 WTA, 7 and 8 live ATP
+and WTA.
+
+## Other sports
+
+`sport/{sport}/...`, search, team, player and league endpoints work the same way with
+`basketball`, `tennis`, `volleyball`, `handball`, `american-football`, `ice-hockey` and
+others. `event/{e}` with `incidents`, `statistics`, `odds/1/all` and `h2h` is usually
+available too. The differences:
+
+- **Basketball**: `lineups` holds the box score with points, rebounds, assists and shooting.
+- **Tennis**: players are teams, so use `team/{t}`. The score counts sets and `period1`,
+  `period2` in `event/{e}` count games. `event/{e}/point-by-point` has every point and
+  `event/{e}/tennis-power` the momentum per game.
+- **Volleyball**: the score counts sets and `period1`, `period2` count points.
