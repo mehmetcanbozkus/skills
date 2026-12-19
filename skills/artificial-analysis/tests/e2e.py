@@ -34,11 +34,10 @@ def documented_queries():
 
 with tempfile.TemporaryDirectory() as cache:
     env = dict(os.environ, AA_CACHE_DIR=cache, PYTHONIOENCODING="utf-8")
-    rc, out = run(["scripts/aa_fetch.py", "all"], env)
+    rc, out = run(["scripts/aa_fetch.py"], env)
     check(rc == 0, "fetch into a fresh cache exits 0" + ("" if rc == 0 else f"\n{out[-1500:]}"))
-
-    rc, out = run(["scripts/aa_query.py", "stats"], env)
-    check(rc == 0 and "WARNING" not in out and "unknown" not in out, "stats reports a complete scan")
+    if rc:
+        sys.exit(1)
 
     # Schema canaries: these broke silently when AA renamed fields in November 2026.
     def load(name):
@@ -47,7 +46,10 @@ with tempfile.TemporaryDirectory() as cache:
     try:
         sys.path.insert(0, os.path.join(SKILL, "scripts"))
         import aa_query
+        from aa_fetch import QUERY_DATASETS
         aa_query.CACHE = cache
+        check(set(load("_meta")["datasets"]) == set().union(*QUERY_DATASETS.values()),
+              "default refresh stores only query datasets")
         models = [m for m in aa_query.merged_models() if not m.get("deprecated") and m.get("intelligenceIndex")]
         for field in aa_query.SCORE_COLUMNS:
             scores = [m[field] for m in models if aa_query.numeric(m, field) is not None]
@@ -61,16 +63,13 @@ with tempfile.TemporaryDirectory() as cache:
         check(False, f"cache files readable ({e})")
 
     queries = list(documented_queries())
-    check({"models", "compare", "providers", "speech", "media", "agents"} <= {q[1] for q in queries},
+    check({"stats", "models", "compare", "providers", "speech", "media", "agents"} <= {q[1] for q in queries},
           "both guides contain runnable examples")
     for args in queries:
         rc, out = run(args, env)
-        no_data = ("Traceback", "WARNING:", "Not found:", "No endpoints match:", "No active models match:",
-                   "Categories:", "(0 scored models", "0 endpoints (shown: 0)")
-        headers = {"models": 3, "providers": 4, "compare": 3, "agents": 2, "speech": 1,
-                   "media": 1, "decision": 1, "cyber": 1, "fp": 3, "pareto": 4}
-        bad = (rc != 0 or any(msg in out for msg in no_data)
-               or len(out.strip().splitlines()) <= headers.get(args[1], 0))
+        bad = rc != 0 or not out.strip() or "WARNING:" in out
+        if args[1] == "stats":
+            bad = bad or "unknown" in out or "STALE" in out
         check(not bad, "aa_query.py " + " ".join(args[1:]) + (f"\n{out[-800:]}" if bad else ""))
 
 print(f"\n{len(failures)} failure(s)")

@@ -2,7 +2,8 @@
 
 ## Published data
 
-`scripts/aa_fetch.py` defines the required pages in `EXPECTED_DATASETS`. As of December 2026
+`scripts/aa_fetch.py` refreshes the seven datasets in `QUERY_DATASETS` by default.
+Use `aa_fetch.py all` for all 13 datasets. As of December 2026
 AA's evaluation pages embed selected chart rows in HTML. They no longer supply a shared
 `models_detail` manifest. Ignore any old `models_detail.json` on disk to avoid mixing
 methodology versions. Check the [current methodology](https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index)
@@ -11,8 +12,12 @@ before updating default benchmark columns.
 | Source | Cached data |
 |---|---|
 | `/models` | `models` with benchmark and price fields, `providers` with measured endpoints |
-| `/` | `master` with coding agents, cyber, safety, decision and changelog, plus `media_image`, `media_video`, `speech`, `providers_tasks` |
+| `/` | `master` with coding agents, cyber, safety, decision and changelog, plus `media_image`, `media_video`, `speech` |
 | `/leaderboards/providers` | `providers_board` with feature flags and additional price-only endpoints |
+
+| Optional source | Additional data with `all` or explicit page arguments |
+|---|---|
+| `/` | `providers_tasks` with per-endpoint task summaries |
 | `/trends` | `trends` with model release dates and scores, `providers_index` with endpoint names |
 | `/image/models`, `/video/models`, `/text-to-speech/models` | `image_timeseries`, `video_timeseries`, `tts_timeseries` keyed by model ID |
 
@@ -37,10 +42,10 @@ AA can republish bytes at the same manifest path. Always compare downloaded byte
 with the raw cache before reusing decoded JSON. Rebuild the named alias even on a
 cache hit. Files are replaced atomically, but an interrupted scan can leave mixed ages.
 
-`_meta.json` tracks the last attempt, failed pages, per-dataset verification times and
-the last successful full scan. Only a complete successful `all` advances that date
-and prunes obsolete raw files. A failed refresh exits 1 and may still update other
-datasets. Use `aa_fetch.py list` to check what was verified.
+`stats` checks the seven required datasets. `aa_fetch.py list` also shows optional
+datasets and the last successful full scan. A default refresh preserves optional
+files and their timestamps. Failed or targeted refreshes skip pruning and leave
+scan dates unchanged. A failed refresh exits 1 and may still update other datasets.
 
 ## Check a site change
 

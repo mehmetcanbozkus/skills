@@ -25,14 +25,14 @@ python3 -m venv .venv
 ```
 
 ```bash
-.venv/bin/python scripts/aa_fetch.py all
+.venv/bin/python scripts/aa_fetch.py
 ```
 
 The fetcher retries network errors. If the scan still fails, run
 `python3 scripts/aa_fetch.py list` to check the relevant datasets' verification times.
 Identify affected pages and qualify older results. If data is missing, check the live
 page or say what could not be verified. Cite the relevant AA page and give the last
-successful full scan date for cached results, or say it is unknown.
+successful refresh date shown by `stats` for cached results, or say it is unknown.
 
 ## Choose the query
 

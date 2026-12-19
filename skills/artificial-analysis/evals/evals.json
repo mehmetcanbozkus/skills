@@ -13,7 +13,7 @@
         "Does not rank by livecodebench or aime25",
         "Interprets the budget as a price limit (--max-price or an explicit blended $/1M cap), not as fp --tier mid alone",
         "Separates II cost per task from coding-agent task costs and reports blended price",
-        "Answers in Turkish and states the last full scan date and that the data is from Artificial Analysis"
+        "Answers in Turkish and states the last successful refresh date and that the data is from Artificial Analysis"
       ]
     },
     {
@@ -52,14 +52,14 @@
         "Sorts by price1mBlended0To3To1 ascending (uses --asc)",
         "Every listed model has an Intelligence Index of at least 40",
         "Reports blended price, Intelligence Index and output speed for each model",
-        "States the last full scan date",
+        "States the last successful refresh date",
         "Reports distinct releases with positive blended prices, excluding missing and zero prices"
       ]
     },
     {
       "id": 5,
       "prompt": "Bu Windows makinede Artificial Analysis verisini ilk kez indirip en iyi 10 open-weights modeli göster.",
-      "expected_output": "Reuses an existing Windows venv or creates one if needed, installs cryptography only if absent and runs aa_fetch.py all before ranking open-weights releases with --group.",
+      "expected_output": "Reuses an existing Windows venv or creates one if needed, installs cryptography only if absent and runs aa_fetch.py before ranking open-weights releases with --group.",
       "files": [],
       "assertions": [
         "Uses the Windows interpreter paths (python and .venv/Scripts/python.exe), not python3 or .venv/bin/python",

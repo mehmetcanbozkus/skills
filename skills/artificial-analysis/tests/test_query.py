@@ -73,13 +73,20 @@ with patch.object(query, "load", fixture):
         assert "Paid" in ranked and "Lower" not in ranked
     print("ok: higher II breaks price ties within a release")
 
-    try:
-        output(query.cmd_compare, ["paid", "nonexistent"])
-    except SystemExit as error:
-        assert error.code == 1
-    else:
-        raise AssertionError("Incomplete comparison silently accepted")
-    print("ok: incomplete comparison fails")
+    for command, args in [
+        (query.cmd_compare, ["paid", "nonexistent"]),
+        (query.cmd_models, ["--min-ii", "99"]),
+        (query.cmd_providers, ["--model", "nonexistent"]),
+        (query.cmd_fp, ["--max-price", "0.01"]),
+        (query.cmd_pareto, ["--min-ii", "99"]),
+    ]:
+        try:
+            output(command, args)
+        except SystemExit as error:
+            assert error.code
+        else:
+            raise AssertionError(f"{command.__name__} silently accepted empty or incomplete results")
+    print("ok: incomplete comparisons and empty rankings fail")
 
     args = ["--model", "test", "--sort"]
     first = output(query.cmd_providers, args + ["ttft"])

@@ -39,14 +39,14 @@ def load(name, required=True):
     p = f"{CACHE}/{name}.json"
     if not os.path.exists(p):
         if required:
-            print(f"{name}.json is missing. First run: aa_fetch.py all"); sys.exit(1)
+            print(f"{name}.json is missing. First run: aa_fetch.py"); sys.exit(1)
         return None
     try:
         with open(p, encoding="utf-8") as handle:
             return json.load(handle)
     except ValueError as e:
         # aa_fetch.py rebuilds aliases from the raw cache, so a refetch repairs this.
-        print(f"{name}.json is unreadable ({str(e)[:60]}). Repair with: aa_fetch.py all")
+        print(f"{name}.json is unreadable ({str(e)[:60]}). Repair with: aa_fetch.py")
         sys.exit(1)
 
 def yn(v):
@@ -86,43 +86,35 @@ SORTABLE_HINT = ("intelligenceIndex, hleDiamond, terminalBench41, frontierCode20
     "intelligenceIndexCostPerTask.cost.total (dotted paths supported). See 'benchmarks' for coverage.")
 
 def cmd_stats():
-    from aa_fetch import EXPECTED_DATASETS
+    from aa_fetch import QUERY_DATASETS
     meta = load("_meta", required=False) or {}
-    last = meta.get("last_successful_full_run")
-    if meta.get("last_errors"):
-        pages = ", ".join(meta.get("failed_pages", [])) or "unknown"
-        print(f"WARNING: {meta['last_errors']} failed pages ({pages}). Cache may be incomplete or stale.")
+    last = meta.get("last_successful_query_run") or meta.get("last_successful_full_run")
+    failed = [page for page in meta.get("failed_pages", []) if page in QUERY_DATASETS]
+    if failed or (meta.get("last_errors") and not meta.get("failed_pages")):
+        print(f"WARNING: Failed pages: {', '.join(failed) or 'unknown'}. Cache may be incomplete or stale.")
     if last:
         import datetime
         try:
             age = (datetime.datetime.now() - datetime.datetime.strptime(last, "%Y-%m-%d %H:%M")).days
-            warn = "  <- STALE; run 'aa_fetch.py all'" if age >= 7 else ""
-            print(f"Last successful full scan: {last} ({age} days ago){warn}")
+            warn = "  <- STALE; run 'aa_fetch.py'" if age >= 7 else ""
+            print(f"Last successful query data scan: {last} ({age} days ago){warn}")
         except (TypeError, ValueError):
-            print("WARNING: Invalid full scan date. Run aa_fetch.py all")
+            print("WARNING: Invalid query data scan date. Run aa_fetch.py")
     else:
-        print("Last successful full scan is unknown (run aa_fetch.py all to verify)")
+        print("Last successful query data scan is unknown (run aa_fetch.py to verify)")
     models = load("models")["models"]
     active = [m for m in models if not m.get("deprecated")]
     scored = sum(m.get("intelligenceIndex") is not None for m in active)
     print(f"LLM variants: {len(models)} (active: {len(active)}, active with II: {scored})")
-    counts = []
-    for name in sorted(set().union(*EXPECTED_DATASETS.values()) - {"models"}):
-        p = f"{CACHE}/{name}.json"
-        if not os.path.exists(p):
-            print(f"WARNING: {name}.json missing. Run aa_fetch.py all")
-        else:
-            try:
-                with open(p, encoding="utf-8") as handle:
-                    obj = json.load(handle)
-            except (OSError, ValueError):
-                print(f"WARNING: {name} unreadable. Run aa_fetch.py all")
-                continue
-            if not isinstance(obj, (list, dict)) or not obj:
-                print(f"WARNING: {name} empty or invalid. Run aa_fetch.py all")
-            else:
-                counts.append(f"{name}={len(obj)}")
-    print("Other datasets (top-level entries): " + ", ".join(counts))
+    for name in sorted(set().union(*QUERY_DATASETS.values()) - {"models"}):
+        try:
+            with open(f"{CACHE}/{name}.json", encoding="utf-8") as handle:
+                obj = json.load(handle)
+        except (OSError, ValueError):
+            print(f"WARNING: {name}.json missing or unreadable. Run aa_fetch.py")
+            continue
+        if not isinstance(obj, (list, dict)) or not obj:
+            print(f"WARNING: {name} empty or invalid. Run aa_fetch.py")
 
 def get(m, path):
     """Read a nested field using a dotted path, e.g. timescaleData.medianOutputSpeed."""
@@ -241,8 +233,7 @@ def cmd_models(argv):
     rows = [m for m in models if not m.get("deprecated") and (m.get("intelligenceIndex") or 0) >= minii
             and all(f(m) for f in filters)]
     if not rows:
-        print(f"No active models match: {' '.join(argv)}")
-        return
+        sys.exit(f"No active models match: {' '.join(argv)}")
     present = [m for m in rows if rank_value(m, sort) is not None]
     if not present:
         print(f"ERROR: No usable '{sort}' values in this selection.\n      Sortable fields: {SORTABLE_HINT}")
@@ -306,7 +297,7 @@ def cmd_model(term):
     models = merged_models()
     hits = [m for m in models if m["slug"].lower() == term.lower()] or find(models, term)
     if not hits:
-        print("Not found:", term); return
+        sys.exit(f"Not found: {term}")
     for m in hits[:3]:
         print(f"== {m['name']}  (slug: {m['slug']}) ==")
         for k in sorted(m.keys()):
@@ -357,6 +348,7 @@ def cmd_compare(terms):
 
 def cmd_cyber():
     rows = sorted(load("master")["cyberIndexModels"], key=lambda x: -(x.get("score") or 0))
+    if not rows: sys.exit("No Cyber Index scores available.")
     print("== Cyber Index (score, refusal rate, $/task, mitigation status) ==")
     for x in rows:
         print(f"  {fnum(x.get('score')):>5}  {x['name'][:40]:40} {(x.get('creator') or {}).get('name',''):14} "
@@ -364,18 +356,11 @@ def cmd_cyber():
 
 def cmd_decision():
     rows = sorted(load("master")["decisionIndexContestants"], key=lambda x: -(x.get("indexScore") or 0))
-    # Decision Index v2 (Nov 2026) publishes only indexScore and costPerTaskUsd; seconds/task
-    # and component scores are shown only when the data still carries them.
-    detailed = any(x.get("timePerTaskMs") or x.get("scores") for x in rows)
-    print("== Decision Index (index score; $/task" + ("; seconds/task; component scores" if detailed else "") + ") ==")
+    if not rows: sys.exit("No Decision Index scores available.")
+    print("== Decision Index (index score; $/task) ==")
     for x in rows:
-        line = (f"  {fnum(x.get('indexScore')):>5}  {x['name'][:40]:40} {x.get('hostName',''):12} "
-                f"${fnum(x.get('costPerTaskUsd'),4):>7}")
-        if detailed:
-            sc = ", ".join(f"{k}={fnum(v)}" for k, v in (x.get("scores") or {}).items())
-            t = x.get("timePerTaskMs")
-            line += f" {fnum(t/1000 if t else None,1):>6}s  {sc}"
-        print(line)
+        print(f"  {fnum(x.get('indexScore')):>5}  {x['name'][:40]:40} {x.get('hostName',''):12} "
+              f"${fnum(x.get('costPerTaskUsd'),4):>7}")
 
 def cmd_fp(argv):
     tier, top, group, max_price = "all", 20, False, None
@@ -412,6 +397,7 @@ def cmd_fp(argv):
     rows.sort(key=lambda r: -r["_row"][3])
     if group: rows = best_variants(rows)
     rows = [r["_row"] for r in rows]
+    if not rows: sys.exit("No priced models match the selected tier and budget.")
     cap = f", blended <= ${max_price:g}" if max_price is not None else ""
     print(f"== Price/performance ({tier}: II {lo}-{hi}{cap}) — ranked by II/$ ==")
     print(f"{'Model':46} {'II':>4} {'$':>6} {'II/$':>6} {'$/task':>9} {'t/s':>5} {'OW':>2}")
@@ -452,6 +438,7 @@ def cmd_pareto(argv):
         # Best variant per model by II, so the frontier compares models, not effort levels.
         rows = best_variants(sorted(rows, key=lambda m: -ii(m)))
     front = sorted(pareto_front(rows, [(ii, True), (sp, True), (pr, False)]), key=lambda m: -ii(m))
+    if not front: sys.exit(f"No matching models have all three metrics. Missing data for {len(skipped)}.")
     print(f"== Pareto frontier: II (higher), output t/s (higher), blended $/1M (lower); "
           f"{len(front)} of {len(rows)} models with all three ==")
     print(f"{'Model':46} {'II':>4} {'t/s':>5} {'blend':>6} {'$/task':>8} {'TTFT':>6} {'OW':>2}")
@@ -518,12 +505,11 @@ def cmd_providers(argv):
                 or [p for p in prov if p.get("modelSlug") == model]
                 or [p for p in prov if model in (p.get("modelSlug") or "").lower()])
     rows = [p for p in prov if all(feats.get(p["id"], {}).get(f) for f in need)]
-    if not rows:
-        print(f"No endpoints match: {' '.join(argv)}. Find a model slug with: aa_query.py search <name>")
-        return
     path, desc = keys[sort]
     if sort == "price":
         rows = [p for p in rows if rank_value(p, path) is not None]
+    if not rows:
+        sys.exit(f"No endpoints match: {' '.join(argv)}. Find a model slug with: aa_query.py search <name>")
     rows.sort(key=lambda p: (numeric(p, path) is None, (-1 if desc else 1) * (numeric(p, path) or 0)))
     print(f"sort: {sort}; $ = per 1M tokens, blended = 3:1 input:output" +
           (" (positive prices only)" if sort == "price" else ""))
@@ -544,6 +530,7 @@ def cmd_providers(argv):
 def cmd_agents():
     master = load("master")
     rows = [a for a in master["codingAgents"] if a.get("indexScore") is not None]
+    if not rows: sys.exit("No coding agent scores available.")
     rows.sort(key=lambda a: -a["indexScore"])
     print("== CODING AGENTS (AA index, 0-1; cost per coding-agent task) ==")
     print(f"  {'index':>5}  {'Agent':28} {'Model':40} {'$/task':>7}")
@@ -628,7 +615,7 @@ def cmd_search(term):
     models = load("models")["models"]
     hits = find(models, term)
     if not hits:
-        print("Not found:", term)
+        sys.exit(f"Not found: {term}")
     for m in hits:
         print(f"  {m['slug']:36} {m['name']:60} II={fnum(m.get('intelligenceIndex'))} dep={m.get('deprecated')}")
 
