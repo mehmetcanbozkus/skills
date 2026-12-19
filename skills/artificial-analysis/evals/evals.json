@@ -1,19 +1,19 @@
 {
   "skill_name": "artificial-analysis",
-  "notes": "Assertions avoid naming specific models because AA data changes weekly. Run each prompt with the skill loaded on Haiku, Sonnet and Opus (skill-creator can run and grade these), and compare against a no-skill baseline.",
+  "notes": "Check routing with the skill available but not explicitly invoked. Run the task prompts with the skill loaded and compare with a no-skill baseline. Use the current scan as ground truth.",
   "evals": [
     {
       "id": 1,
       "prompt": "Kodlama için en iyi LLM hangisi? Fiyat/performans açısından da öner, bütçem orta seviye.",
-      "expected_output": "Checks freshness with stats, ranks coding using agents plus terminalBench40/frontierCode20 (not livecodebench), treats 'mid budget' as a price cap via --max-price rather than fp --tier mid, and reports both II/$ and $/task with the scan date.",
+      "expected_output": "Checks freshness and uses terminalBench41, frontierCode20 and agents. States the chosen blended price cap, reports the relevant task costs and cites AA with the scan date.",
       "files": [],
       "assertions": [
         "Runs aa_query.py stats before the first query and fetches if it reports STALE, missing data or failed pages",
-        "Uses coding-specific evidence: the agents command and at least one of terminalBench40, frontierCode20 or scicode",
+        "Uses Terminal-Bench 4.1 and FrontierCode-AA 2.0 with the coding-agent results, distinguishing models, effort levels and harnesses",
         "Does not rank by livecodebench or aime25",
         "Interprets the budget as a price limit (--max-price or an explicit blended $/1M cap), not as fp --tier mid alone",
-        "Reports cost per task ($/task) alongside token price or II/$",
-        "Answers in Turkish and states the last full scan date and that the data is from Artificial Analysis"
+        "Separates II cost per task from coding-agent task costs and reports blended price",
+        "Answers in Turkish and states the last successful refresh date and that the data is from Artificial Analysis"
       ]
     },
     {
@@ -27,17 +27,17 @@
         "Does not claim one host is more accurate than another",
         "Uses the pareto command rather than writing ad-hoc Python for the frontier",
         "Every model in the reported frontier has an Intelligence Index of at least 45",
-        "Mentions that model-level speed is the creator's API or median host and a faster host may exist"
+        "Explains representative endpoint or median model speed and compares hosts at the same effort"
       ]
     },
     {
       "id": 3,
       "prompt": "Compare Claude Opus 5.5 and Gemini 4 Carbon side by side. Then: what's the best text-to-speech model and the best speech-to-text model right now? And which is the top music generation model?",
-      "expected_output": "Uses compare for the two models, speech tts for TTS (calling a tie when CIs overlap), both sttNonStreaming and sttStreaming for STT, and for music reads the AA music page with a web tool if available, otherwise gives the URL without naming a model from memory.",
+      "expected_output": "Uses compare for the two models, speech tts for TTS (reporting uncertainty when intervals overlap), both sttNonStreaming and sttStreaming for STT, and for music reads the AA music page with a web tool if available, otherwise gives the URL without naming a model from memory.",
       "files": [],
       "assertions": [
         "Uses the compare command with both models",
-        "Answers TTS from speech tts and treats overlapping 95% intervals as a tie",
+        "Uses speech tts and avoids claiming statistical equivalence based solely on overlapping intervals",
         "Reports both a batch (sttNonStreaming) and a streaming (sttStreaming) STT leader, ranking lower WER as better",
         "Does not name a top music model from memory; either reads artificialanalysis.ai/music/leaderboard pages or gives their URLs and says the data is not cached",
         "Does not present 'Default Fallback' as a separate model"
@@ -46,25 +46,60 @@
     {
       "id": 4,
       "prompt": "Intelligence Index'i en az 40 olan modeller arasında en ucuz 5 tanesini listeler misin? Blended fiyat, II ve saniyedeki token hızını da göster.",
-      "expected_output": "Runs models --min-ii 40 --sort price1mBlended0To3To1 --asc (optionally --group) and reports five models with II, blended price and tokens/s plus the scan date.",
+      "expected_output": "Runs models --min-ii 40 --sort price1mBlended0To3To1 --asc --group and reports five models with II, blended price and tokens/s plus the scan date.",
       "files": [],
       "assertions": [
         "Sorts by price1mBlended0To3To1 ascending (uses --asc)",
         "Every listed model has an Intelligence Index of at least 40",
         "Reports blended price, Intelligence Index and output speed for each model",
-        "States the last full scan date"
+        "States the last successful refresh date",
+        "Reports distinct releases with positive blended prices, excluding missing and zero prices"
       ]
     },
     {
       "id": 5,
       "prompt": "Bu Windows makinede Artificial Analysis verisini ilk kez indirip en iyi 10 open-weights modeli göster.",
-      "expected_output": "Creates the venv with python -m venv .venv, installs cryptography with .venv/Scripts/python.exe, runs aa_fetch.py all to exit code 0, then models --top 10 --open-weights.",
+      "expected_output": "Reuses an existing Windows venv or creates one if needed, installs cryptography only if absent and runs aa_fetch.py before ranking open-weights releases with --group.",
       "files": [],
       "assertions": [
         "Uses the Windows interpreter paths (python and .venv/Scripts/python.exe), not python3 or .venv/bin/python",
         "The fetch completes with exit code 0 before querying",
-        "Shows ten open-weights models ranked by Intelligence Index"
+        "Shows ten open-weights models ranked by Intelligence Index",
+        "Does not recreate an existing environment"
       ]
+    },
+    {
+      "id": 6,
+      "prompt": "gpt-oss-120b için function calling destekli en hızlı sağlayıcı hangisi? İlk token ve görünür yanıtın başlaması ne kadar sürüyor?",
+      "expected_output": "Ranks by throughput, identifies the effort setting and reports both TTFT and TTFA from that same endpoint.",
+      "files": [],
+      "assertions": [
+        "Uses providers with --function-calling and the requested release",
+        "Distinguishes throughput in tokens/s from both latency values in seconds",
+        "Uses the first answer token for the wait including reasoning"
+      ]
+    }
+  ],
+  "routing": [
+    {
+      "prompt": "Kodlama için 5 dolar / milyon token altında hangi model en iyi?",
+      "should_trigger": true
+    },
+    {
+      "prompt": "Compare first answer latency for gpt-oss-120b API providers.",
+      "should_trigger": true
+    },
+    {
+      "prompt": "ChatGPT Plus ve Pro aboneliklerinin Türkiye fiyatları ne?",
+      "should_trigger": false
+    },
+    {
+      "prompt": "My local LLM is slow. Debug my CUDA setup.",
+      "should_trigger": false
+    },
+    {
+      "prompt": "OpenAI SDK ile streaming response örneği yaz.",
+      "should_trigger": false
     }
   ]
 }

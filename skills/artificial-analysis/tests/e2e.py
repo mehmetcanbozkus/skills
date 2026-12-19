@@ -1,4 +1,4 @@
-"""Live end-to-end test: fetch into a fresh cache, then run every query documented in SKILL.md.
+"""Live end-to-end test: fetch into a fresh cache, then run the documented queries.
 
 Run from the skill directory with the venv interpreter (fetching needs cryptography):
   .venv/bin/python tests/e2e.py            (Windows: .venv/Scripts/python.exe tests/e2e.py)
@@ -25,26 +25,36 @@ def check(ok, msg):
 
 
 def documented_queries():
-    """Every `python3 scripts/aa_query.py ...` line in SKILL.md, so the docs stay runnable."""
-    with open(os.path.join(SKILL, "SKILL.md"), encoding="utf-8") as f:
-        lines = [l.strip() for l in f if l.strip().startswith("python3 scripts/aa_query.py")]
-    return [shlex.split(l, comments=True)[1:] for l in lines]
+    for path in ("SKILL.md", "references/queries.md"):
+        with open(os.path.join(SKILL, path), encoding="utf-8") as guide:
+            for line in guide:
+                if line.strip().startswith("python3 scripts/aa_query.py "):
+                    yield shlex.split(line, comments=True)[1:]
 
 
 with tempfile.TemporaryDirectory() as cache:
     env = dict(os.environ, AA_CACHE_DIR=cache, PYTHONIOENCODING="utf-8")
-    rc, out = run(["scripts/aa_fetch.py", "all"], env)
+    rc, out = run(["scripts/aa_fetch.py"], env)
     check(rc == 0, "fetch into a fresh cache exits 0" + ("" if rc == 0 else f"\n{out[-1500:]}"))
-
-    rc, out = run(["scripts/aa_query.py", "stats"], env)
-    check(rc == 0 and "WARNING" not in out and "unknown" not in out, "stats reports a complete scan")
+    if rc:
+        sys.exit(1)
 
     # Schema canaries: these broke silently when AA renamed fields in November 2026.
     def load(name):
         with open(os.path.join(cache, f"{name}.json"), encoding="utf-8") as f:
             return json.load(f)
     try:
-        models = [m for m in load("models")["models"] if not m.get("deprecated") and m.get("intelligenceIndex")]
+        sys.path.insert(0, os.path.join(SKILL, "scripts"))
+        import aa_query
+        from aa_fetch import QUERY_DATASETS
+        aa_query.CACHE = cache
+        check(set(load("_meta")["datasets"]) == set().union(*QUERY_DATASETS.values()),
+              "default refresh stores only query datasets")
+        models = [m for m in aa_query.merged_models() if not m.get("deprecated") and m.get("intelligenceIndex")]
+        for field in aa_query.SCORE_COLUMNS:
+            scores = [m[field] for m in models if aa_query.numeric(m, field) is not None]
+            check(bool(models) and len(scores) >= 0.9 * len(models) and all(0 <= v <= 1 for v in scores),
+                  f"{field} fractions present for {len(scores)}/{len(models)} indexed variants")
         fast = sum(1 for m in models if (m.get("timescaleData") or {}).get("medianOutputSpeed"))
         check(models and fast / len(models) > 0.5, f"output speed present for {fast}/{len(models)} current models")
         prov = load("providers")
@@ -52,9 +62,14 @@ with tempfile.TemporaryDirectory() as cache:
     except (OSError, ValueError, KeyError) as e:
         check(False, f"cache files readable ({e})")
 
-    for args in documented_queries():
+    queries = list(documented_queries())
+    check({"stats", "models", "compare", "providers", "speech", "media", "agents"} <= {q[1] for q in queries},
+          "both guides contain runnable examples")
+    for args in queries:
         rc, out = run(args, env)
-        bad = rc != 0 or "Traceback" in out or not out.strip()
+        bad = rc != 0 or not out.strip() or "WARNING:" in out
+        if args[1] == "stats":
+            bad = bad or "unknown" in out or "STALE" in out
         check(not bad, "aa_query.py " + " ".join(args[1:]) + (f"\n{out[-800:]}" if bad else ""))
 
 print(f"\n{len(failures)} failure(s)")

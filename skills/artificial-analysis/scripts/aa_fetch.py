@@ -2,7 +2,8 @@
 """Artificial Analysis manifest fetcher/downloader.
 
 Usage:
-  aa_fetch.py all              # download, decrypt, and cache all known sections
+  aa_fetch.py                  # refresh the datasets used by aa_query.py
+  aa_fetch.py all              # also fetch trends, time series and provider indexes
   aa_fetch.py /models /trends  # selected pages
   aa_fetch.py list             # cache status
 """
@@ -42,38 +43,22 @@ BASE = "https://artificialanalysis.ai"
 CACHE = os.environ.get("AA_CACHE_DIR") or os.path.expanduser("~/.cache/aa-data")
 UA = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/126 Safari/537.36"}
 
-# Known pages containing datasets
-# Page-to-dataset mapping (verified in October 2026):
-#   /                    -> master, media_image, media_video, speech, providers_tasks
-#   /models              -> models, providers
-#   /leaderboards/providers -> providers_board (all endpoints incl. price-only, feature flags)
-#   /trends              -> trends (NOT a time series: a compact model list with 23 fields)
-#   /evaluations/*       -> models_detail  (either page is sufficient; both are kept for redundancy)
-#   /image/models        -> image_timeseries
-#   /video/models        -> video_timeseries
-#   /text-to-speech/models -> tts_timeseries
-# NOTE: /models/<slug> returns the SAME manifests as /models; no extra fetch is needed.
-KNOWN_PAGES = [
-    "/", "/models", "/leaderboards/providers", "/trends",
-    "/evaluations/artificial-analysis-intelligence-index",
-    "/evaluations/omniscience",
-    "/image/models", "/video/models", "/text-to-speech/models",
-]
-EXPECTED_DATASETS = {
+# Evaluation pages now embed partial charts. Use /models for the full model data.
+QUERY_DATASETS = {
     "/": {"master", "media_image", "media_video", "speech"},
     "/models": {"models", "providers"},
     "/leaderboards/providers": {"providers_board"},
+}
+EXPECTED_DATASETS = {
+    **QUERY_DATASETS,
+    "/": QUERY_DATASETS["/"] | {"providers_tasks"},
     "/trends": {"trends", "providers_index"},
-    "/evaluations/artificial-analysis-intelligence-index": {"models_detail"},
-    "/evaluations/omniscience": {"models_detail"},
     "/image/models": {"image_timeseries"},
     "/video/models": {"video_timeseries"},
     "/text-to-speech/models": {"tts_timeseries"},
 }
-# Excluded: /image/leaderboard/*, /*/arena, /agents, /providers/*, /microevals ...
-# These pages load data client-side and had no manifests in September 2026.
+KNOWN_PAGES = list(EXPECTED_DATASETS)
 
-PAT_ESC = re.compile(r'\\"manifest\\":\{\\"path\\":\\"([^\\"]+)\\",\\"key\\":\\"([a-f0-9]+)\\"')
 PAT_RAW = re.compile(r'"manifest":\{"path":"([^"]+)","key":"([a-f0-9]+)"')
 
 
@@ -114,25 +99,17 @@ def classify(obj, page=""):
         return "speech"
     if isinstance(obj, dict) and "models" in obj and isinstance(obj["models"], list) and obj["models"]:
         m0 = obj["models"][0]
-        if "briefcaseElo" in m0 or "math500" in m0:
-            return "models_detail"
         if "intelligenceIndex" in m0:
-            return "models" if "capabilities" in m0 or "hle" in m0 else "trends"
+            if "capabilities" in m0 or "hle" in m0:
+                return "models"
+            if page == "/trends":
+                return "trends"
     if isinstance(obj, list) and obj and isinstance(obj[0], dict):
         k = obj[0]
         if "features" in k and "pricing" in k:
             return "providers_board"
-        # AA publishes several endpoint datasets with the same records.
-        # Use distinguishing fields so hash order cannot cause one set to overwrite another.
-        # Nov 2026 schema: `headline` (outputSpeed, TTFT) and `workloads` (TTFT at
-        # 1k/10k/100k input) replaced timescaleData/performanceByPromptType/variance.
         if "host" in k and "price1mInputTokens" in k and "headline" in k and "workloads" in k:
             return "providers"
-        if "host" in k and "price1mInputTokens" in k and "timescaleData" in k:
-            # Full version: includes variance, performanceByPromptType, and contextWindowTokens.
-            if "performanceByPromptType" in k and "outputSpeedVariance" in k:
-                return "providers"
-            return "providers_lite"      # Same records, with six fewer fields.
         if "host" in k and "modelSlug" in k and "price1mInputTokens" not in k:
             if "intelligenceIndexTimePerTask" in k:
                 return "providers_tasks"  # Index plus per-endpoint cost/time per task.
@@ -150,9 +127,7 @@ def classify(obj, page=""):
 
 
 def normalize(obj, alias):
-    """Since Nov 2026 the models and providers datasets carry speed/latency in
-    `headline` instead of `timescaleData`. Rebuild timescaleData from headline so
-    aa_query.py's speed/TTFC columns and --sort paths keep working."""
+    """Expose headline metrics under the historical timescaleData sort paths."""
     recs = obj.get("models") if alias == "models" and isinstance(obj, dict) else (
         obj if alias == "providers" else None)
     for r in recs or []:
@@ -212,7 +187,7 @@ def save(obj, alias, hname):
         write_json(f"{CACHE}/{alias}.json", obj)
 
 
-def process_page(page, meta):
+def process_page(page, meta, query_only=False):
     """Return (new_or_changed_manifest_count, observed_hashes, had_error)."""
     url = BASE + page
     seen = set()
@@ -221,7 +196,12 @@ def process_page(page, meta):
     except Exception as e:
         print(f"{page}: FETCH ERROR {str(e)[:80]}")
         return 0, seen, True
-    manifests = set(PAT_ESC.findall(html)) | set(PAT_RAW.findall(html))
+    required = (QUERY_DATASETS if query_only else EXPECTED_DATASETS).get(page, set())
+    html = html.replace('\\"', '"')
+    # On the homepage the optional provider index has manifest as its first
+    # property. Try it last, but always identify datasets by their contents.
+    matches = sorted(PAT_RAW.finditer(html), key=lambda m: html[m.start()-1] == "{")
+    manifests = dict.fromkeys(m.groups() for m in matches)
     if not manifests:
         # Every KNOWN_PAGES entry was verified to contain manifests; an empty response
         # may mean the site changed or the request failed, so treat it as an error.
@@ -229,8 +209,14 @@ def process_page(page, meta):
         return 0, seen, True
     n, err = 0, False
     found = set()
-    for path, key in sorted(manifests):
-        hname = os.path.basename(path).replace(".txt", "")
+    for path, key in manifests:
+        if query_only and required <= found:
+            break
+        if not re.fullmatch(r"/data/[0-9a-f]{16}\.txt", path):
+            print(f"{page}: unexpected manifest path {path[:80]}")
+            err = True
+            continue
+        hname = os.path.basename(path)[:-4]
         seen.add(hname)
         jf = f"{CACHE}/{hname}.json"
         tf = f"{CACHE}/{hname}.txt"
@@ -255,12 +241,16 @@ def process_page(page, meta):
             alias = classify(obj, page)
             if alias is None:
                 raise ValueError("Unrecognized data schema; alias was not updated")
+            if query_only and alias not in required:
+                continue
             obj = normalize(obj, alias)
             if cached:
                 write_json(f"{CACHE}/{alias}.json", obj)
             else:
-                atomic_write(f"{CACHE}/{hname}.txt", raw)
+                # Write the raw comparison marker last. An interrupted update must
+                # never pair fresh bytes with the previous decoded object.
                 save(obj, alias, hname)
+                atomic_write(f"{CACHE}/{hname}.txt", raw)
                 n += 1
             sz = os.path.getsize(jf) // 1024
             meta["datasets"][alias] = {"hash": hname, "page": page,
@@ -273,11 +263,11 @@ def process_page(page, meta):
         except Exception as e:
             print(f"  ! {path} ERROR: {str(e)[:80]}")
             err = True
-    missing = EXPECTED_DATASETS.get(page, set()) - found
+    missing = required - found
     if missing:
         print(f"{page}: MISSING DATASET: {', '.join(sorted(missing))}")
         err = True
-    return n, seen, err
+    return n, seen, bool(missing) if query_only else err
 
 
 HASH_RE = re.compile(r"^[0-9a-f]{16}\.(json|txt)$")
@@ -307,53 +297,75 @@ def page_arg(arg):
             if p != "/" and a.endswith(p):
                 return p
         raise ValueError(f"'{arg}' looks like a path rewritten by Git Bash. Pass the page "
-                         "without the leading slash (e.g. 'models' or 'evaluations/omniscience').")
+                         "without the leading slash (e.g. 'models' or 'leaderboards/providers').")
     return a if a.startswith("/") else "/" + a
 
 
 def run():
     os.makedirs(CACHE, exist_ok=True)
-    cmd = sys.argv[1] if len(sys.argv) > 1 else "all"
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "core"
     if cmd == "list":
         # CACHE always exists here (created above), so check for data instead.
         if not any(f.endswith(".json") and f != "_meta.json" for f in os.listdir(CACHE)):
-            print("Cache is empty. Run 'all' to download data."); return
+            print("Cache is empty. Run aa_fetch.py to download data."); return
         meta = load_meta()
         ds = meta.get("datasets", {})
         print(f"Last attempt: {meta.get('last_run') or 'unknown'}")
+        last = meta.get("last_successful_query_run") or meta.get("last_successful_full_run")
+        print(f"Last successful query data scan: {last or 'unknown'}")
         print(f"Last successful full scan: {meta.get('last_successful_full_run') or 'unknown'}")
         if meta.get("last_errors"):
-            print(f"WARNING: {meta['last_errors']} pages failed during the last attempt.")
+            print(f"WARNING: {meta['last_errors']} unresolved page failures.")
         print()
         for f in sorted(os.listdir(CACHE)):
             if f.endswith(".json") and not HASH_RE.match(f) and f != "_meta.json":
                 sz = os.path.getsize(f"{CACHE}/{f}") // 1024
                 info = ds.get(f[:-5], {})
-                when = info.get("fetched_at", "?")
-                print(f"  {f:24} {sz:>6} KB   fetched: {when}   {info.get('page','')}")
+                if f == "models_detail.json":
+                    continue  # Retired alias may remain on disk after an upgrade.
+                when = info.get("verified_at", "?")
+                print(f"  {f:24} {sz:>6} KB   verified: {when}   {info.get('page','')}")
         raw = [f for f in os.listdir(CACHE) if HASH_RE.match(f)]
         print(f"\n  raw files: {len(raw)}  |  total: {sum(os.path.getsize(f'{CACHE}/{f}') for f in os.listdir(CACHE))//1024//1024} MB")
         return
     meta = load_meta()
     try:
-        pages = KNOWN_PAGES if cmd == "all" else [page_arg(a) for a in sys.argv[1:]]
+        if cmd == "core":
+            pages = QUERY_DATASETS
+        elif cmd == "all":
+            pages = KNOWN_PAGES
+        else:
+            pages = [page_arg(a) for a in sys.argv[1:]]
     except ValueError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 2
-    total, seen, errors = 0, set(), 0
+    total, seen = 0, set()
+    failed = set() if cmd == "all" else set(meta.get("failed_pages", []))
+    errors = 0
     for pg in pages:
-        n, s_, e = process_page(pg, meta)
+        n, s_, e = process_page(pg, meta, query_only=cmd == "core")
         total += n; seen |= s_; errors += bool(e)
+        if e:
+            failed.add(pg)
+        else:
+            failed.discard(pg)
     meta["last_run"] = now()
-    meta["last_errors"] = errors
-    if cmd == "all" and errors == 0:
-        meta["last_successful_full_run"] = meta["last_run"]
+    meta["failed_pages"] = sorted(failed)
+    meta["last_errors"] = len(failed)
+    complete = cmd in ("core", "all") and not errors
+    if complete:
+        meta["datasets"].pop("models_detail", None)
+        meta["last_successful_query_run"] = meta["last_run"]
+        if cmd == "all":
+            meta["last_successful_full_run"] = meta["last_run"]
     save_meta(meta)
+    label, field = ("full", "last_successful_full_run") if cmd == "all" else ("query data", "last_successful_query_run")
     msg = (f"\nDone. {total} new or changed manifests. Cache: {CACHE}\n"
-           f"Last successful full scan: {meta.get('last_successful_full_run') or 'unknown'}")
-    # Pruning is safe only after a COMPLETE, SUCCESSFUL scan; an incomplete scan
-    # could otherwise remove a hash that is still in use.
-    if cmd == "all" and errors == 0:
+           f"Last successful {label} scan: {meta.get(field) or 'unknown'}")
+    if complete:
+        if cmd == "core":
+            # Preserve raw files for optional datasets from a previous full scan.
+            seen.update(info.get("hash") for info in meta["datasets"].values())
         rm, freed = prune(seen)
         if rm:
             msg += f"\nPruned {rm} obsolete raw files ({freed//1024//1024} MB)."
