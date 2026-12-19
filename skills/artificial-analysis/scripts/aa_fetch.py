@@ -42,36 +42,17 @@ BASE = "https://artificialanalysis.ai"
 CACHE = os.environ.get("AA_CACHE_DIR") or os.path.expanduser("~/.cache/aa-data")
 UA = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/126 Safari/537.36"}
 
-# Known pages containing datasets
-# Page-to-dataset mapping (verified in October 2026):
-#   /                    -> master, media_image, media_video, speech, providers_tasks
-#   /models              -> models, providers
-#   /leaderboards/providers -> providers_board (all endpoints incl. price-only, feature flags)
-#   /trends              -> trends (NOT a time series: a compact model list with 23 fields)
-#   /evaluations/*       -> models_detail  (either page is sufficient; both are kept for redundancy)
-#   /image/models        -> image_timeseries
-#   /video/models        -> video_timeseries
-#   /text-to-speech/models -> tts_timeseries
-# NOTE: /models/<slug> returns the SAME manifests as /models; no extra fetch is needed.
-KNOWN_PAGES = [
-    "/", "/models", "/leaderboards/providers", "/trends",
-    "/evaluations/artificial-analysis-intelligence-index",
-    "/evaluations/omniscience",
-    "/image/models", "/video/models", "/text-to-speech/models",
-]
+# Evaluation pages now embed partial charts. Use /models for the full model data.
 EXPECTED_DATASETS = {
-    "/": {"master", "media_image", "media_video", "speech"},
+    "/": {"master", "media_image", "media_video", "speech", "providers_tasks"},
     "/models": {"models", "providers"},
     "/leaderboards/providers": {"providers_board"},
     "/trends": {"trends", "providers_index"},
-    "/evaluations/artificial-analysis-intelligence-index": {"models_detail"},
-    "/evaluations/omniscience": {"models_detail"},
     "/image/models": {"image_timeseries"},
     "/video/models": {"video_timeseries"},
     "/text-to-speech/models": {"tts_timeseries"},
 }
-# Excluded: /image/leaderboard/*, /*/arena, /agents, /providers/*, /microevals ...
-# These pages load data client-side and had no manifests in September 2026.
+KNOWN_PAGES = list(EXPECTED_DATASETS)
 
 PAT_ESC = re.compile(r'\\"manifest\\":\{\\"path\\":\\"([^\\"]+)\\",\\"key\\":\\"([a-f0-9]+)\\"')
 PAT_RAW = re.compile(r'"manifest":\{"path":"([^"]+)","key":"([a-f0-9]+)"')
@@ -114,10 +95,11 @@ def classify(obj, page=""):
         return "speech"
     if isinstance(obj, dict) and "models" in obj and isinstance(obj["models"], list) and obj["models"]:
         m0 = obj["models"][0]
-        if "briefcaseElo" in m0 or "math500" in m0:
-            return "models_detail"
         if "intelligenceIndex" in m0:
-            return "models" if "capabilities" in m0 or "hle" in m0 else "trends"
+            if "capabilities" in m0 or "hle" in m0:
+                return "models"
+            if page == "/trends":
+                return "trends"
     if isinstance(obj, list) and obj and isinstance(obj[0], dict):
         k = obj[0]
         if "features" in k and "pricing" in k:
@@ -230,7 +212,11 @@ def process_page(page, meta):
     n, err = 0, False
     found = set()
     for path, key in sorted(manifests):
-        hname = os.path.basename(path).replace(".txt", "")
+        if not re.fullmatch(r"/data/[0-9a-f]{16}\.txt", path):
+            print(f"{page}: unexpected manifest path {path[:80]}")
+            err = True
+            continue
+        hname = os.path.basename(path)[:-4]
         seen.add(hname)
         jf = f"{CACHE}/{hname}.json"
         tf = f"{CACHE}/{hname}.txt"
@@ -259,8 +245,10 @@ def process_page(page, meta):
             if cached:
                 write_json(f"{CACHE}/{alias}.json", obj)
             else:
-                atomic_write(f"{CACHE}/{hname}.txt", raw)
+                # Write the raw comparison marker last. An interrupted update must
+                # never pair fresh bytes with the previous decoded object.
                 save(obj, alias, hname)
+                atomic_write(f"{CACHE}/{hname}.txt", raw)
                 n += 1
             sz = os.path.getsize(jf) // 1024
             meta["datasets"][alias] = {"hash": hname, "page": page,
@@ -307,7 +295,7 @@ def page_arg(arg):
             if p != "/" and a.endswith(p):
                 return p
         raise ValueError(f"'{arg}' looks like a path rewritten by Git Bash. Pass the page "
-                         "without the leading slash (e.g. 'models' or 'evaluations/omniscience').")
+                         "without the leading slash (e.g. 'models' or 'leaderboards/providers').")
     return a if a.startswith("/") else "/" + a
 
 
@@ -329,8 +317,10 @@ def run():
             if f.endswith(".json") and not HASH_RE.match(f) and f != "_meta.json":
                 sz = os.path.getsize(f"{CACHE}/{f}") // 1024
                 info = ds.get(f[:-5], {})
-                when = info.get("fetched_at", "?")
-                print(f"  {f:24} {sz:>6} KB   fetched: {when}   {info.get('page','')}")
+                if f == "models_detail.json":
+                    continue  # Retired alias may remain on disk after an upgrade.
+                when = info.get("verified_at", "?")
+                print(f"  {f:24} {sz:>6} KB   verified: {when}   {info.get('page','')}")
         raw = [f for f in os.listdir(CACHE) if HASH_RE.match(f)]
         print(f"\n  raw files: {len(raw)}  |  total: {sum(os.path.getsize(f'{CACHE}/{f}') for f in os.listdir(CACHE))//1024//1024} MB")
         return
@@ -340,13 +330,21 @@ def run():
     except ValueError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 2
-    total, seen, errors = 0, set(), 0
+    total, seen = 0, set()
+    failed = set() if cmd == "all" else set(meta.get("failed_pages", []))
+    errors = 0
     for pg in pages:
         n, s_, e = process_page(pg, meta)
         total += n; seen |= s_; errors += bool(e)
+        if e:
+            failed.add(pg)
+        else:
+            failed.discard(pg)
     meta["last_run"] = now()
-    meta["last_errors"] = errors
+    meta["failed_pages"] = sorted(failed)
+    meta["last_errors"] = len(failed)
     if cmd == "all" and errors == 0:
+        meta["datasets"].pop("models_detail", None)
         meta["last_successful_full_run"] = meta["last_run"]
     save_meta(meta)
     msg = (f"\nDone. {total} new or changed manifests. Cache: {CACHE}\n"

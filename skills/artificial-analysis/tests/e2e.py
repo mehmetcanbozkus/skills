@@ -1,4 +1,4 @@
-"""Live end-to-end test: fetch into a fresh cache, then run every query documented in SKILL.md.
+"""Live end-to-end test: fetch into a fresh cache, then run the documented queries.
 
 Run from the skill directory with the venv interpreter (fetching needs cryptography):
   .venv/bin/python tests/e2e.py            (Windows: .venv/Scripts/python.exe tests/e2e.py)
@@ -25,10 +25,11 @@ def check(ok, msg):
 
 
 def documented_queries():
-    """Every `python3 scripts/aa_query.py ...` line in SKILL.md, so the docs stay runnable."""
-    with open(os.path.join(SKILL, "SKILL.md"), encoding="utf-8") as f:
-        lines = [l.strip() for l in f if l.strip().startswith("python3 scripts/aa_query.py")]
-    return [shlex.split(l, comments=True)[1:] for l in lines]
+    for path in ("SKILL.md", "references/queries.md"):
+        with open(os.path.join(SKILL, path), encoding="utf-8") as guide:
+            for line in guide:
+                if line.strip().startswith("python3 scripts/aa_query.py "):
+                    yield shlex.split(line, comments=True)[1:]
 
 
 with tempfile.TemporaryDirectory() as cache:
@@ -44,7 +45,14 @@ with tempfile.TemporaryDirectory() as cache:
         with open(os.path.join(cache, f"{name}.json"), encoding="utf-8") as f:
             return json.load(f)
     try:
-        models = [m for m in load("models")["models"] if not m.get("deprecated") and m.get("intelligenceIndex")]
+        sys.path.insert(0, os.path.join(SKILL, "scripts"))
+        import aa_query
+        aa_query.CACHE = cache
+        models = [m for m in aa_query.merged_models() if not m.get("deprecated") and m.get("intelligenceIndex")]
+        for field in aa_query.SCORE_COLUMNS:
+            scores = [m[field] for m in models if aa_query.numeric(m, field) is not None]
+            check(bool(models) and len(scores) >= 0.9 * len(models) and all(0 <= v <= 1 for v in scores),
+                  f"{field} fractions present for {len(scores)}/{len(models)} indexed variants")
         fast = sum(1 for m in models if (m.get("timescaleData") or {}).get("medianOutputSpeed"))
         check(models and fast / len(models) > 0.5, f"output speed present for {fast}/{len(models)} current models")
         prov = load("providers")
@@ -52,9 +60,17 @@ with tempfile.TemporaryDirectory() as cache:
     except (OSError, ValueError, KeyError) as e:
         check(False, f"cache files readable ({e})")
 
-    for args in documented_queries():
+    queries = list(documented_queries())
+    check({"models", "compare", "providers", "speech", "media", "agents"} <= {q[1] for q in queries},
+          "both guides contain runnable examples")
+    for args in queries:
         rc, out = run(args, env)
-        bad = rc != 0 or "Traceback" in out or not out.strip()
+        no_data = ("Traceback", "WARNING:", "Not found:", "No endpoints match:", "No active models match:",
+                   "Categories:", "(0 scored models", "0 endpoints (shown: 0)")
+        headers = {"models": 3, "providers": 4, "compare": 3, "agents": 2, "speech": 1,
+                   "media": 1, "decision": 1, "cyber": 1, "fp": 3, "pareto": 4}
+        bad = (rc != 0 or any(msg in out for msg in no_data)
+               or len(out.strip().splitlines()) <= headers.get(args[1], 0))
         check(not bad, "aa_query.py " + " ".join(args[1:]) + (f"\n{out[-800:]}" if bad else ""))
 
 print(f"\n{len(failures)} failure(s)")
